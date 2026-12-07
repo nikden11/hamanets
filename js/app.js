@@ -4,7 +4,7 @@ import * as U from './util.js';
 import { summarize, accountBalances, budgetProgress, monthlyTotals, convert, categoryOrder, ringLayout, ringOrder, monthPace, dailyCumulative, dailyAllowance, suggestCategory, budgetCrossing } from './calc.js';
 import { parseMonefy, buildImport } from './monefy.js';
 
-export const APP_VERSION = '1.5.0';
+export const APP_VERSION = '1.5.1';
 
 const { esc } = U;
 const fmtMoney = (m, cur, o = {}) => U.fmtMoney(m, cur, { whole: true, ...o });
@@ -268,8 +268,9 @@ function applyTheme() {
 }
 
 function tabbar() {
-  // Активна вкладка — заповнена іконка + жирніший підпис (самого кольору в темній темі замало, аудит 2.1)
-  const t = (id, icon, label) => `<button class="tab ${ui.tab === id ? 'on' : ''}" data-a="tab" data-id="${id}" ${ui.tab === id ? 'aria-current="page"' : ''}>${ic(ui.tab === id ? icon + 'F' : icon)}<span>${label}</span></button>`;
+  // Активна вкладка — та сама контурна іконка, трохи товща (2.1), колір brand, підкладка й жирніший підпис.
+  // Заповнені іконки (pieF, barsF…) Денис не впізнавав — прибрано 2026-12-07.
+  const t = (id, icon, label) => `<button class="tab ${ui.tab === id ? 'on' : ''}" data-a="tab" data-id="${id}" ${ui.tab === id ? 'aria-current="page"' : ''}>${ic(icon)}<span>${label}</span></button>`;
   return `<nav class="tabbar"><div class="tabbar-in glass">
     ${t('home', 'pie', 'Огляд')}${t('ops', 'list', 'Операції')}${t('stats', 'bars', 'Статистика')}${t('budgets', 'target', 'Бюджети')}${multi() ? t('accounts', 'card', 'Рахунки') : ''}
   </div></nav>`;
