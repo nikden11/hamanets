@@ -5,7 +5,7 @@ import { summarize, accountBalances, budgetProgress, monthlyTotals, convert, cat
 import { parseMonefy, buildImport } from './monefy.js';
 import { MONO_API, MONO_GAP_MS, MONO_CUR, monoRanges, monoToTx, monoMatch } from './mono.js';
 
-export const APP_VERSION = '1.7.1';
+export const APP_VERSION = '1.7.2';
 
 const { esc } = U;
 // Усі суми на екранах ідуть сюди: при «Сховати суми» — маска «••• ₴»; { reveal: true } — лише сума, яку набираєш у редакторі, і «Зберегти».
@@ -688,7 +688,7 @@ function txRow(t, showAcc) {
   const sub = [t.note, showAcc ? a?.name : null].filter(Boolean).map(esc).join(' · ');
   return `<button class="row" data-a="editTx" data-id="${t.id}" style="--c:${catColor(c)}">
     <span class="ico">${catIco(c)}</span>
-    <span class="mid"><div class="t1">${esc(c.name)}</div>${sub ? `<div class="t2">${sub}</div>` : ''}</span>
+    <span class="mid"><div class="t1">${esc(c.name)}${t.bankId?.startsWith('mono:') ? ' <span class="bank-tag" title="З monobank">mono</span>' : ''}</div>${sub ? `<div class="t2">${sub}</div>` : ''}</span>
     <span class="amt num ${t.type === 'expense' ? 'exp' : 'inc'}">${state.settings.hideAmounts ? '' : t.type === 'expense' ? '−' : '+'}${fmtMoney(t.amount, a?.currency ?? base())}</span></button>`;
 }
 
@@ -1599,6 +1599,30 @@ function monoRow(x, i) {
   </div>`;
 }
 
+// Автоперевірка при відкритті (Денис, 2026-12-07): не частіше разу на годину, лише перша обрана картка, один запит
+// (від lastSync, але не далі 31 доби). Нічого не записує — показує тост «N нових з monobank» → «Переглянути» (без нового запиту).
+let monoLastCall = 0;
+async function monoAutoCheck() {
+  const m = state.mono;
+  if (!m?.token || !m.cards?.length || sheets.length || !navigator.onLine) return;
+  const now = Math.floor(Date.now() / 1000);
+  if (m.lastCheck && now - m.lastCheck < 3600) return;
+  m.lastCheck = now; saveMono();
+  const d = new Date();
+  const from = Math.max(m.lastSync ? m.lastSync + 1 : Math.floor(new Date(d.getFullYear(), d.getMonth(), 1).getTime() / 1000), now - 31 * 86400 + 3600);
+  try {
+    monoLastCall = Date.now();
+    const items = await monoFetch(`/personal/statement/${m.cards[0]}/${from}/${now}`, m.token);
+    const raw = items.map((it) => ({ it, card: m.cards[0] }));
+    const cands = raw.map(({ it, card }) => monoToTx(it, { accountId: m.cardMap?.[card] ?? defaultAccId(), cats: state.categories, txs: state.txs, keyOf: catKey })).filter((c) => !c.skip);
+    const r = monoMatch(cands, state.txs);
+    const n = r.fresh.length + r.similar.length;
+    if (!n || sheets.length) return;
+    toast(`${n} ${plural(n, 'нова операція', 'нові операції', 'нових операцій')} з monobank`, { label: 'Переглянути', fn: () => { monoSheet(); monoPrepare(raw); } });
+  } catch { /* тихо: офлайн, 429, токен — покаже ручне завантаження */ }
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(monoAutoCheck, 1500); });
+
 const defaultAccId = () => (acc(state.settings.lastAccountId) && !acc(state.settings.lastAccountId).archived ? state.settings.lastAccountId : accounts()[0]?.id);
 
 async function monoCheck(tokenArg) {
@@ -1630,7 +1654,7 @@ async function monoLoad() {
   Object.assign(mono, { stage: 'loading', step: 0, total: jobs.length, got: 0, err: '', cancel: false });
   refreshSheet();
   const raw = [];
-  let lastCall = 0;
+  let lastCall = monoLastCall;
   try {
     while (jobs.length) {
       const j = jobs.shift();
@@ -1639,7 +1663,7 @@ async function monoLoad() {
       if (left > 0) await monoWait(left);
       if (!mono || mono.cancel) return;
       mono.step++; refreshSheet();
-      lastCall = Date.now();
+      lastCall = monoLastCall = Date.now();
       const items = await monoFetch(`/personal/statement/${j.id}/${j.a}/${j.b}`, m.token);
       if (!mono || mono.cancel) return;
       for (const it of items) raw.push({ it, card: j.id });
@@ -2075,6 +2099,7 @@ async function checkUpdate() {
     navigator.serviceWorker.register('sw.js').catch(() => { });
     checkUpdate();
   }
+  setTimeout(monoAutoCheck, 1500);
 })();
 
 // Для налагодження в консолі
