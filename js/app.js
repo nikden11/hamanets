@@ -5,7 +5,7 @@ import { summarize, accountBalances, budgetProgress, monthlyTotals, convert, cat
 import { parseMonefy, buildImport } from './monefy.js';
 import { MONO_API, MONO_GAP_MS, MONO_CUR, monoRanges, monoToTx, monoMatch } from './mono.js';
 
-export const APP_VERSION = '1.7.0';
+export const APP_VERSION = '1.7.1';
 
 const { esc } = U;
 // Усі суми на екранах ідуть сюди: при «Сховати суми» — маска «••• ₴»; { reveal: true } — лише сума, яку набираєш у редакторі, і «Зберегти».
@@ -1525,6 +1525,7 @@ function renderMono() {
     return `${sheetHead('Імпорт з monobank')}<div class="sheet-b"><div class="form">
       <div class="card card-pad" style="margin:0"><span class="exp-badge">експеримент</span>
         <p style="margin:8px 0 0">Отримайте токен на <b>api.monobank.ua</b> (вхід через застосунок monobank). Токен дає лише перегляд виписки, платити ним не можна. Зберігається тільки на цьому телефоні й не потрапляє в резервну копію.</p></div>
+      <a class="btn ghost block" href="https://api.monobank.ua/" target="_blank" rel="noopener noreferrer">${ic('arrowR')} Відкрити api.monobank.ua</a>
       <div class="field"><label>Токен</label><input type="password" autocomplete="off" autocapitalize="off" spellcheck="false" data-in="monoToken" placeholder="u3Kd…" value=""></div>
       ${err}
       <button class="btn block" data-a="monoCheck" ${mono.busy ? 'disabled' : ''}>${mono.busy ? 'Перевіряю…' : `${ic('check')} Перевірити`}</button>
