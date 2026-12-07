@@ -4,7 +4,7 @@ import * as U from './util.js';
 import { summarize, accountBalances, budgetProgress, monthlyTotals, convert, categoryOrder, ringLayout, ringOrder, monthPace, dailyCumulative, dailyAllowance, suggestCategory, budgetCrossing, restBudget } from './calc.js';
 import { parseMonefy, buildImport } from './monefy.js';
 
-export const APP_VERSION = '1.5.3';
+export const APP_VERSION = '1.5.4';
 
 const { esc } = U;
 const fmtMoney = (m, cur, o = {}) => U.fmtMoney(m, cur, { whole: true, ...o });
@@ -536,12 +536,14 @@ function viewStatsMonth() {
       const over = b.ratio > 1, near = !over && b.ratio >= 0.85;
       const col = c ? catColor(c) : 'var(--accent)';
       const da = isCur ? dailyAllowance({ limit: b.amount, spent: b.spent, today, monthEnd: r.end }) : null; // P1: денна норма
-      const note = over ? `перевищено на ${fmtMoney(-b.left, cur)}` : near ? `${Math.round(b.ratio * 100)}% · майже вичерпано`
-        : da ? `${fmtMoney(b.left, cur)} · ${fmtMoney(da.perDay, cur)}/день` : `ще ${fmtMoney(b.left, cur)}`;
+      // праворуч від назви — залишок (або попередження); під смугою — бюджет і сума на день (Денис, 2026-12-07)
+      const note = over ? `перевищено на ${fmtMoney(-b.left, cur)}` : near ? `${Math.round(b.ratio * 100)}% · ще ${fmtMoney(b.left, cur)}`
+        : `залишок ${fmtMoney(b.left, cur)}`;
+      const meta = `<span class="meta"><span>бюджет ${fmtMoney(b.amount, cur)}</span>${da && !over ? `<span>${fmtMoney(da.perDay, cur)}/день</span>` : ''}</span>`;
       return `<button class="s-bud" data-a="editBudget" data-id="${b.id}" style="--c:${col}">
         <span class="ico">${c ? catIco(c) : ic(b.rest ? 'grid' : 'target')}</span>
         <span class="mid"><span class="t"><span class="n">${c ? esc(c.name) : b.rest ? REST_NAME : 'Загальний бюджет'}</span><span class="num ${over ? 'over' : near ? 'near' : ''}">${note}</span></span>
-        <span class="bar"><i style="width:${(Math.min(b.ratio, 1) * 100).toFixed(1)}%;background:${over ? 'var(--exp)' : near ? 'var(--warn)' : col}"></i></span></span>
+        <span class="bar"><i style="width:${(Math.min(b.ratio, 1) * 100).toFixed(1)}%;background:${over ? 'var(--exp)' : near ? 'var(--warn)' : col}"></i></span>${meta}</span>
       </button>`;
     }).join('')}</section>` : '';
   // категорії місяця
