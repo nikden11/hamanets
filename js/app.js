@@ -1,10 +1,10 @@
 // Гаманець — особистий облік витрат. Інтерфейс.
 import { state, load, put, remove, removeMany, putMany, commit, saveSettings, replaceAll, resetToDefaults, snapshot, sortAll } from './db.js';
 import * as U from './util.js';
-import { summarize, accountBalances, budgetProgress, monthlyTotals, convert, categoryOrder, ringLayout, ringOrder, monthPace, dailyCumulative } from './calc.js';
+import { summarize, accountBalances, budgetProgress, monthlyTotals, convert, categoryOrder, ringLayout, ringOrder, monthPace, dailyCumulative, dailyAllowance, suggestCategory, budgetCrossing } from './calc.js';
 import { parseMonefy, buildImport } from './monefy.js';
 
-export const APP_VERSION = '1.4.5';
+export const APP_VERSION = '1.5.0';
 
 const { esc } = U;
 const fmtMoney = (m, cur, o = {}) => U.fmtMoney(m, cur, { whole: true, ...o });
@@ -382,14 +382,25 @@ function viewHome() {
 // Баланс за період = доходи − витрати (не залишок на рахунках).
 function balanceInner(s) {
   const b = s.income - s.expense;
-  return `<span class="bc-top"><span>${ui.period.kind === 'month' ? 'Баланс за місяць' : 'Баланс за період'}</span><span class="r"><b class="num ${b < 0 ? 'exp' : 'inc'}">${fmtMoney(b, s.currency, { sign: true })}</b>${ic('chevR')}</span></span>${paceLine(s)}`;
+  return `<span class="bc-top"><span>${ui.period.kind === 'month' ? 'Баланс за місяць' : 'Баланс за період'}</span><span class="r"><b class="num ${b < 0 ? 'exp' : 'inc'}">${fmtMoney(b, s.currency, { sign: true })}</b>${ic('chevR')}</span></span>${paceLine(s)}${allowanceLine()}`;
+}
+// P1 (ідея Hold): якщо є загальний бюджет — скільки можна витрачати на день до кінця поточного місяця
+function allowanceLine() {
+  const gb = state.budgets.find((b) => !b.categoryId);
+  if (!gb || ui.period.kind !== 'month') return '';
+  const r = range(), today = U.today();
+  if (today < r.start || today > r.end) return '';
+  const [p] = budgetProgress({ budgets: [gb], txs: state.txs, accounts: state.accounts, start: r.start, end: r.end, base: base(), rates: rates() });
+  const da = dailyAllowance({ limit: p.amount, spent: p.spent, today, monthEnd: r.end });
+  if (!da) return '';
+  return `<span class="bc-sub"><svg class="i pace-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l2.5 2"/></svg><span class="num">Можна витрачати ${fmtMoney(da.perDay, base())}/день · ${da.daysLeft} ${plural(da.daysLeft, 'день', 'дні', 'днів')}</span></span>`;
 }
 // «На 1 830 ₴ менше, ніж у жовтні на 22-ге» — витрати проти минулого місяця на той самий день (концепт «Скло»)
 const MONTHS_LOC = ['січні', 'лютому', 'березні', 'квітні', 'травні', 'червні', 'липні', 'серпні', 'вересні', 'жовтні', 'листопаді', 'грудні'];
 function paceLine(s) {
   if (ui.period.kind !== 'month') return '';
   const p = monthPace({ txs: state.txs, accounts: state.accounts, accountId: ui.accountId, month: range().start.slice(0, 7), today: U.today(), base: base(), rates: rates() });
-  if (!p) return '';
+  if (!p || (!p.now && !p.prev)) return ''; // обидва нулі — порівнювати нічого
   const ord = (d) => (d % 100 >= 11 && d % 100 <= 14 ? 'те' : ({ 1: 'ше', 2: 'ге', 3: 'тє', 7: 'ме', 8: 'ме' })[d % 10] ?? 'те'); // 22-ге, 21-ше, 23-тє
   const when = `у ${MONTHS_LOC[p.prevMonth]}${p.day ? ` на ${p.day}-${ord(p.day)}` : ''}`;
   const less = p.diff < 0;
@@ -521,7 +532,9 @@ function viewStatsMonth() {
       const c = b.categoryId ? cat(b.categoryId) ?? NO_CAT : null;
       const over = b.ratio > 1, near = !over && b.ratio >= 0.85;
       const col = c ? catColor(c) : 'var(--accent)';
-      const note = over ? `перевищено на ${fmtMoney(-b.left, cur)}` : near ? `${Math.round(b.ratio * 100)}% · майже вичерпано` : `ще ${fmtMoney(b.left, cur)}`;
+      const da = isCur ? dailyAllowance({ limit: b.amount, spent: b.spent, today, monthEnd: r.end }) : null; // P1: денна норма
+      const note = over ? `перевищено на ${fmtMoney(-b.left, cur)}` : near ? `${Math.round(b.ratio * 100)}% · майже вичерпано`
+        : da ? `${fmtMoney(b.left, cur)} · ${fmtMoney(da.perDay, cur)}/день` : `ще ${fmtMoney(b.left, cur)}`;
       return `<button class="s-bud" data-a="editBudget" data-id="${b.id}" style="--c:${col}">
         <span class="ico">${c ? catIco(c) : ic('target')}</span>
         <span class="mid"><span class="t"><span class="n">${c ? esc(c.name) : 'Загальний бюджет'}</span><span class="num ${over ? 'over' : near ? 'near' : ''}">${note}</span></span>
@@ -764,7 +777,10 @@ function toast(msg, action) {
   const el = $('#toast');
   el.replaceChildren();
   const span = document.createElement('span');
-  span.textContent = msg;
+  for (const part of Array.isArray(msg) ? msg : [msg]) {
+    if (typeof part === 'string') span.append(part);
+    else { const i = document.createElement('b'); i.className = part.cls; i.textContent = part.text; span.append(i); }
+  }
   el.append(span);
   if (action) {
     const b = document.createElement('button');
@@ -812,7 +828,8 @@ function renderEditor() {
   }
   const quick = ed.quick.map((id) => cat(id)).filter(Boolean);
   const ok = Number.isFinite(v) && v > 0;
-  return `<div class="ed ${ed.type}">
+  const sugg = edSuggestHtml();
+  return `<div class="ed ${ed.type} ${sugg ? 'has-suggest' : ''}">
     <div class="grabber"></div>
     <div class="ed-bar">
       <button class="icon-btn glass" data-a="closeSheet" aria-label="Закрити">${ic('x')}</button>
@@ -826,6 +843,7 @@ function renderEditor() {
       ${c ? `<button class="ed-cat" data-a="edPickCat" style="--c:${catColor(c)}"><span class="dot">${catIco(c)}</span><span class="n">${esc(c.name)}</span>${ic('chevD')}</button>`
     : `<button class="ed-cat none" data-a="edPickCat"><span class="n">Обрати категорію</span>${ic('chevD')}</button>`}
       <div class="ed-amount" id="ed-amount">${edAmountHtml(hasOp, v, a)}</div>
+      <div id="ed-suggest">${sugg}</div>
       <div class="ed-chips">
         <label class="chip">${ic('cal')} ${rel ?? U.fmtDate(ed.date)}<input type="date" value="${ed.date}" data-in="edDate" max="2100-12-31"></label>
         <label class="chip note-chip">${ic('note')}<input type="text" placeholder="Коментар" aria-label="Коментар" value="${esc(ed.note)}" data-in="edNote" enterkeyhint="done" maxlength="200" size="${Math.max(8, Math.min(18, ed.note.length + 1))}"></label>
@@ -846,6 +864,24 @@ function renderEditor() {
     </div>
     <button class="ok-btn" data-a="edOk" id="ed-save">${edSaveLabel(c, ok, v, a)}</button>
   </div>`;
+}
+// P1: «Схоже на ‹іконка› Продукти» — категорія з історії за таким самим коментарем. Лише пропозиція: дотик обирає, мовчки не підставляємо.
+function edSuggestHtml() {
+  if (!ed?.note) return '';
+  const id = suggestCategory(state.txs, { note: ed.note, type: ed.type });
+  const c = id && id !== ed.categoryId ? cat(id) : null;
+  if (!c || c.archived) return '';
+  return `<button class="ed-suggest" data-a="edSuggest" data-id="${c.id}" style="--c:${catColor(c)}">Схоже на <span class="ico">${catIco(c)}</span><b>${esc(c.name)}</b></button>`;
+}
+let suggestT = 0;
+function updateEdSuggest() {
+  clearTimeout(suggestT);
+  suggestT = setTimeout(() => {
+    const el = $('#ed-suggest');
+    if (!el || !ed) return;
+    el.innerHTML = edSuggestHtml();
+    el.closest('.ed')?.classList.toggle('has-suggest', !!el.innerHTML); // на невисоких екранах — без «Часто», щоб нічого не зсувалось
+  }, 150);
 }
 const edSaveLabel = (c, ok, v, a) => !c ? `Обрати категорію ${ic('arrowR')}` : `Зберегти${ok ? ` · <span class="num">${edMoney(U.toMinor(v), a.currency)}</span>` : ''}`;
 
@@ -914,6 +950,26 @@ function renderCatStep() {
   </div></div>`;
 }
 
+// P1: після запису витрати — попередження, якщо бюджет місяця операції перетнув 85 % або 100 %.
+// Пріоритет — бюджет категорії; загальний — лише коли категорійного немає. Повертає частини тексту для тосту або null.
+function budgetWarn(t, orig) {
+  const r = U.periodRange('month', t.date);
+  const own = state.budgets.find((b) => b.categoryId === t.categoryId);
+  const b = own ?? state.budgets.find((x) => !x.categoryId);
+  if (!b) return null;
+  const others = state.txs.filter((x) => x.id !== t.id);
+  const spentOf = (list) => budgetProgress({ budgets: [b], txs: list, accounts: state.accounts, start: r.start, end: r.end, base: base(), rates: rates() })[0].spent;
+  const before = spentOf(others), after = spentOf([...others, t]);
+  const kind = budgetCrossing({ before, after, limit: b.amount });
+  if (!kind) return null;
+  const name = own ? (cat(b.categoryId)?.name ?? 'Бюджет') : 'Загальний бюджет';
+  const cur = base();
+  if (kind === 'over') return [`${name}: `, { text: `перевищено на ${fmtMoney(after - b.amount, cur)}`, cls: 'warn' }];
+  const da = dailyAllowance({ limit: b.amount, spent: after, today: U.today(), monthEnd: r.end });
+  return [`${name}: `, { text: `${Math.round((after / b.amount) * 100)} %`, cls: 'warn' },
+    ` · ще ${fmtMoney(b.amount - after, cur)}${da ? ` на ${da.daysLeft} ${plural(da.daysLeft, 'день', 'дні', 'днів')}` : ''}`];
+}
+
 async function saveEditor() {
   const v = edValue();
   if (!(v > 0)) {
@@ -929,13 +985,14 @@ async function saveEditor() {
     categoryId: ed.categoryId, date: ed.date, note: ed.note.trim(), createdAt: ed.orig?.createdAt ?? Date.now(),
   };
   delete t.toAccountId; delete t.toAmount;
+  const warn = t.type === 'expense' ? budgetWarn(t, ed.orig) : null; // P1: «до» — без старої версії, «після» — з новою
   await put('txs', t);
   if (!ed.id) { state.settings.lastAccountId = ed.accountId; saveSettings(); }
   const c = cat(t.categoryId);
   const isNew = !ed.id;
   closeSheet();
   render();
-  toast(`${c.name}: ${t.type === 'expense' ? '−' : '+'}${edMoney(t.amount, acc(t.accountId).currency)}${isNew ? '' : ' · збережено'}`, { label: 'Підсумок', fn: () => openSummary() });
+  toast(warn ?? `${c.name}: ${t.type === 'expense' ? '−' : '+'}${edMoney(t.amount, acc(t.accountId).currency)}${isNew ? '' : ' · збережено'}`, { label: 'Підсумок', fn: () => openSummary() });
   persistStorage();
 }
 
@@ -1494,6 +1551,7 @@ const actions = {
   edType: (d) => { if (ed.type === d.type) return; ed.type = d.type; if (cat(ed.categoryId)?.type !== d.type) ed.categoryId = null; refreshSheet(); },
   edPickCat: () => { ed.step = 'category'; ed.pending = false; refreshSheet(); },
   edQuick: (d) => { ed.categoryId = d.id; refreshSheet(); },
+  edSuggest: (d) => { ed.categoryId = d.id; refreshSheet(); },
   edCat: (d) => {
     ed.categoryId = d.id; ed.step = 'amount';
     if (ed.pending && edValue() > 0) return saveEditor();
@@ -1573,7 +1631,7 @@ const actions = {
 
 const inputs = {
   opsSearch: (el) => { ui.opsSearch = el.value; $('#ops-list').innerHTML = opsList(); },
-  edNote: (el) => { ed.note = el.value; },
+  edNote: (el) => { ed.note = el.value; updateEdSuggest(); }, // без перерендеру поля — фокус і клавіатура лишаються
   edDate: (el) => { if (el.value) { ed.date = el.value; refreshSheet(); } },
   trFrom: (el) => { tr.from = el.value; tr.toTouched = false; if (tr.from === tr.to) tr.to = accounts().find((a) => a.id !== tr.from)?.id; refreshSheet(); trAutoTo(); },
   trTo: (el) => { tr.to = el.value; tr.toTouched = false; refreshSheet(); trAutoTo(); },
@@ -1655,7 +1713,7 @@ document.addEventListener('change', onInput);
 
 // Помітний відгук на натискання (зауваження Дениса Д2): клас .pressed тримається ще 150 мс після відпускання,
 // бо :active на швидкому тапі iPhone майже не видно, а вібрації в PWA на iOS немає.
-const PRESSABLE = '.keypad button, .ring-cat, .ring-center, .cat-tile, .big, .ok-btn, .btn, .chip, .tab, .row, .budget, .icon-btn, .period-label, .big-title-btn, .btn-mid, .balance-bar, .pill-btn, .s-bud, .seg-glass button, .seg button, .ed-types button, .ed-quick button, .ed-cat, .icon-grid button, .color-grid button';
+const PRESSABLE = '.keypad button, .ring-cat, .ring-center, .cat-tile, .big, .ok-btn, .btn, .chip, .tab, .row, .budget, .icon-btn, .period-label, .big-title-btn, .btn-mid, .balance-bar, .pill-btn, .s-bud, .ed-suggest, .seg-glass button, .seg button, .ed-types button, .ed-quick button, .ed-cat, .icon-grid button, .color-grid button';
 document.addEventListener('pointerdown', (e) => {
   const el = e.target.closest(PRESSABLE);
   if (!el || el.disabled) return;

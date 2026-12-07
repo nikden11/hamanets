@@ -233,3 +233,40 @@ export function dailyCumulative({ txs, accounts, month, base, rates, upTo = null
   let acc = 0;
   return day.map((v, i) => (upTo && i + 1 > upTo ? null : (acc += v)));
 }
+
+// «Можна витратити сьогодні» (P1, ідея Hold): денна норма бюджету на решту місяця, від сьогодні включно.
+// Лише для поточного місяця (today у межах місяця monthEnd), інакше null. Округлення вниз до копійки.
+export function dailyAllowance({ limit, spent, today, monthEnd }) {
+  if (!today || !monthEnd || today.slice(0, 7) !== monthEnd.slice(0, 7) || today > monthEnd) return null;
+  const daysLeft = Number(monthEnd.slice(8, 10)) - Number(today.slice(8, 10)) + 1;
+  return { perDay: Math.floor(Math.max(0, limit - spent) / daysLeft), daysLeft };
+}
+
+// Підказка категорії за коментарем (P1): точний збіг нормалізованого коментаря серед операцій того ж типу;
+// найчастіша категорія, при рівності — найсвіжіша. Коментар < 2 символів або збігів немає — null. Нічого не підставляє сама.
+export const normNote = (s) => String(s ?? '').trim().toLowerCase().replace(/\s+/g, ' ').replace(/ё/g, 'е').replace(/[’ʼ`]/g, "'");
+export function suggestCategory(txs, { note, type }) {
+  const q = normNote(note);
+  if (q.length < 2) return null;
+  const st = new Map(); // categoryId -> {n, last}
+  for (const t of txs) {
+    if (t.type !== type || !t.categoryId || normNote(t.note) !== q) continue;
+    const s = st.get(t.categoryId) ?? { n: 0, last: '' };
+    s.n++;
+    const when = `${t.date}|${String(t.createdAt ?? 0).padStart(15, '0')}`;
+    if (when > s.last) s.last = when;
+    st.set(t.categoryId, s);
+  }
+  let best = null;
+  for (const [id, s] of st) if (!best || s.n > best.n || (s.n === best.n && s.last > best.last)) best = { id, ...s };
+  return best?.id ?? null;
+}
+
+// Попередження бюджету після запису (P1): 'over' — перейшли 100 %, 'near' — перейшли 85 %, інакше null (лише при перетині).
+export function budgetCrossing({ before, after, limit }) {
+  if (!(limit > 0) || !(after > before)) return null;
+  const b = before / limit, a = after / limit;
+  if (b <= 1 && a > 1) return 'over';
+  if (b < 0.85 && a >= 0.85) return 'near';
+  return null;
+}

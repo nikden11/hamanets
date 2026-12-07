@@ -554,3 +554,24 @@ html.kb-open .ops-search { left: 16px; bottom: calc(var(--kb, 0px) + 8px); trans
 .s-bud .bar i { display: block; height: 6px; border-radius: 3px; }
 .seg-glass button.pressed { opacity: .7; }
 .s-bud.pressed { opacity: .7; }
+
+/* ---------- P1: підказка категорії, попередження бюджету ---------- */
+#ed-suggest:empty { display: none; }
+@media (max-height: 760px) { .ed.has-suggest .ed-quick { display: none; } }
+.ed-suggest { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px 0 10px; border-radius: 16px; font-size: 14px; color: var(--muted);
+  background: color-mix(in srgb, var(--c) 12%, transparent); max-width: 100%; }
+.ed-suggest .ico { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; background: var(--c); color: var(--on-cat); flex: none; }
+.ed-suggest .ico svg.ci { width: 14px; height: 14px; stroke-width: 2; }
+.ed-suggest b { font-weight: 600; color: color-mix(in srgb, var(--c) 70%, var(--text)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ed-suggest.pressed { filter: brightness(.94); }
+#toast b.warn { color: #E9A05C; font-weight: 600; } /* тост завжди темний — беремо --warn темної теми */
+/* P1: два рядки в картці балансу — на невисоких екранах щільніше, щоб кнопки лишались за 12px над таббаром */
+@media (max-height: 700px) {
+  .balance-bar { padding-top: 8px; padding-bottom: 8px; gap: 2px; }
+  .balance-bar b { font-size: 18px; line-height: 24px; }
+  .balance-bar .bc-sub { font-size: 12px; line-height: 16px; }
+}
+/* рядок бюджету: назва не обрізається — сума з денною нормою переходить на другий рядок, якщо не влазить */
+.s-bud .t { flex-wrap: wrap; row-gap: 2px; }
+.s-bud .t .n { flex: 0 1 auto; }
+.s-bud .t .num { margin-left: auto; }

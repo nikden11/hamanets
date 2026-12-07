@@ -222,3 +222,36 @@ test('dailyCumulative: накопичені витрати по днях', async
   const u = dailyCumulative({ txs, accounts, month: '2026-02', base: 'UAH', rates: {}, upTo: 2 });
   assert.deepEqual(u.slice(0, 3), [100, 100, null]);
 });
+
+test('dailyAllowance: денна норма до кінця місяця', async () => {
+  const { dailyAllowance } = await import('../js/calc.js');
+  assert.deepEqual(dailyAllowance({ limit: 100000, spent: 64900, today: '2026-11-23', monthEnd: '2026-11-30' }), { perDay: 4387, daysLeft: 8 });
+  assert.deepEqual(dailyAllowance({ limit: 5000, spent: 1000, today: '2026-11-30', monthEnd: '2026-11-30' }), { perDay: 4000, daysLeft: 1 });
+  assert.equal(dailyAllowance({ limit: 5000, spent: 9000, today: '2026-11-10', monthEnd: '2026-11-30' }).perDay, 0);
+  assert.equal(dailyAllowance({ limit: 5000, spent: 0, today: '2026-12-01', monthEnd: '2026-11-30' }), null);
+  assert.equal(dailyAllowance({ limit: 5000, spent: 0, today: '2026-10-31', monthEnd: '2026-11-30' }), null);
+});
+
+test('suggestCategory: за коментарем, найчастіша, при рівності — найсвіжіша', async () => {
+  const { suggestCategory } = await import('../js/calc.js');
+  const tx = (cat, note, date, type = 'expense') => ({ type, categoryId: cat, note, date, createdAt: 1 });
+  const txs = [tx('food', 'Сільпо', '2026-11-01'), tx('food', ' сільпо ', '2026-11-02'), tx('home', 'Сільпо', '2026-11-20'),
+    tx('cafe', 'Кава з Олею', '2026-11-03'), tx('gifts', "Кава  з  Олею", '2026-11-05'), tx('sal', 'сільпо', '2026-11-25', 'income')];
+  assert.equal(suggestCategory(txs, { note: 'СІЛЬПО', type: 'expense' }), 'food');        // 2 проти 1
+  assert.equal(suggestCategory(txs, { note: 'кава з олею', type: 'expense' }), 'gifts');  // 1:1 → свіжіша
+  assert.equal(suggestCategory(txs, { note: 'сільпо', type: 'income' }), 'sal');
+  assert.equal(suggestCategory(txs, { note: 'с', type: 'expense' }), null);
+  assert.equal(suggestCategory(txs, { note: 'АТБ', type: 'expense' }), null);
+  assert.equal(suggestCategory([tx('x', "Мак’с", '2026-11-01')], { note: "мак'с", type: 'expense' }), 'x');
+});
+
+test('budgetCrossing: лише при перетині порогів 85 % і 100 %', async () => {
+  const { budgetCrossing } = await import('../js/calc.js');
+  assert.equal(budgetCrossing({ before: 800, after: 860, limit: 1000 }), 'near');
+  assert.equal(budgetCrossing({ before: 900, after: 950, limit: 1000 }), null);
+  assert.equal(budgetCrossing({ before: 900, after: 1100, limit: 1000 }), 'over');
+  assert.equal(budgetCrossing({ before: 500, after: 1200, limit: 1000 }), 'over');
+  assert.equal(budgetCrossing({ before: 1000, after: 1001, limit: 1000 }), 'over');
+  assert.equal(budgetCrossing({ before: 1100, after: 1200, limit: 1000 }), null);
+  assert.equal(budgetCrossing({ before: 100, after: 200, limit: 0 }), null);
+});
