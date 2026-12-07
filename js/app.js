@@ -4,10 +4,11 @@ import * as U from './util.js';
 import { summarize, accountBalances, budgetProgress, monthlyTotals, convert, categoryOrder, ringLayout, ringOrder, monthPace, dailyCumulative, dailyAllowance, suggestCategory, budgetCrossing, restBudget } from './calc.js';
 import { parseMonefy, buildImport } from './monefy.js';
 
-export const APP_VERSION = '1.5.4';
+export const APP_VERSION = '1.6.0';
 
 const { esc } = U;
-const fmtMoney = (m, cur, o = {}) => U.fmtMoney(m, cur, { whole: true, ...o });
+// Усі суми на екранах ідуть сюди: при «Сховати суми» — маска «••• ₴»; { reveal: true } — лише сума, яку набираєш у редакторі, і «Зберегти».
+const fmtMoney = (m, cur, o = {}) => U.fmtMoney(m, cur, { whole: true, hide: !!state.settings?.hideAmounts && !o.reveal, ...o });
 const $ = (s, r = document) => r.querySelector(s);
 
 // ---------- Іконки ----------
@@ -23,6 +24,8 @@ const ICONS = {
   trash: '<polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>',
   search: '<circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>',
   filter: '<path d="M4 6h16M7 12h10M10 18h4"/>',
+  eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>',
+  eyeOff: '<path d="M9.9 5.8A9.8 9.8 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a17 17 0 0 1-2.6 3.4M6.6 6.6C3.9 8.3 2.5 12 2.5 12S6 18.5 12 18.5c1.9 0 3.5-.6 4.9-1.5M9.9 9.9a3 3 0 0 0 4.2 4.2M3.5 3.5l17 17"/>',
   swap: '<polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/>',
   sliders: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
   pie: '<circle cx="12" cy="12" r="8.5"/><path d="M12 3.5V12h8.5"/>',
@@ -283,6 +286,8 @@ function glassHeader({ left = '', right = '', title = '', titleAct = '' }) {
   return `<header class="top"><div class="top-row"><div class="grp">${left}</div><div class="grp">${right}</div></div></header>
   <h1 class="big-title">${t}</h1>`;
 }
+// «Сховати суми» (P2-9): око — суми видно, перекреслене око — приховано
+const hideBtn = () => { const h = !!state.settings.hideAmounts; return glassBtn('toggleHide', h ? 'eyeOff' : 'eye', h ? 'Показати суми' : 'Сховати суми', `aria-pressed="${h}"`); };
 const glassBtn = (act, icon, label, extra = '') => `<button class="icon-btn glass" data-a="${act}" ${extra} aria-label="${label}">${ic(icon)}</button>`;
 // скляна капсула ‹ mid › (перемикач періоду)
 const glassNav = (act, mid = '', { prev = true, next = true } = {}) => `<div class="glass pill">
@@ -358,7 +363,7 @@ function viewHome() {
       : `<button class="ring-cat on" style="${pos}" data-a="addTx" data-type="expense" data-cat="${x.c.id}" aria-label="${esc(x.c.name)}, ${fmtMoney(x.amount, s.currency)}. Додати витрату"><span class="ring-ico">${catIco(x.c)}</span>${amt}</button>`;
   });
 
-  return `${glassHeader({ left: periodNav(), right: accSwitch() + glassBtn('settings', 'sliders', 'Налаштування'), title: periodTitle(), titleAct: 'pickPeriod' })}
+  return `${glassHeader({ left: periodNav(), right: accSwitch() + hideBtn() + glassBtn('settings', 'sliders', 'Налаштування'), title: periodTitle(), titleAct: 'pickPeriod' })}
   <section class="ring" id="ring" style="height:${H}px">
     <svg class="ring-lines" viewBox="0 0 ${W} ${H}" aria-hidden="true">${lines}</svg>
     <div class="ring-center" style="top:${H / 2 - DONUT / 2}px" data-a="goOps" role="button" aria-label="Операції за період">
@@ -683,7 +688,7 @@ function txRow(t, showAcc) {
   return `<button class="row" data-a="editTx" data-id="${t.id}" style="--c:${catColor(c)}">
     <span class="ico">${catIco(c)}</span>
     <span class="mid"><div class="t1">${esc(c.name)}</div>${sub ? `<div class="t2">${sub}</div>` : ''}</span>
-    <span class="amt num ${t.type === 'expense' ? 'exp' : 'inc'}">${t.type === 'expense' ? '−' : '+'}${fmtMoney(t.amount, a?.currency ?? base())}</span></button>`;
+    <span class="amt num ${t.type === 'expense' ? 'exp' : 'inc'}">${state.settings.hideAmounts ? '' : t.type === 'expense' ? '−' : '+'}${fmtMoney(t.amount, a?.currency ?? base())}</span></button>`;
 }
 
 // ---------- Бюджети ----------
@@ -913,7 +918,7 @@ function updateEdSuggest() {
 const edSaveLabel = (c, ok, v, a) => !c ? `Обрати категорію ${ic('arrowR')}` : `Зберегти${ok ? ` · <span class="num">${edMoney(U.toMinor(v), a.currency)}</span>` : ''}`;
 
 function edAmountHtml(hasOp, v, a) {
-  const val = Number.isFinite(v) ? edMoney(U.toMinor(v), a.currency) : fmtMoney(0, a.currency);
+  const val = Number.isFinite(v) ? edMoney(U.toMinor(v), a.currency) : fmtMoney(0, a.currency, { reveal: true });
   // «245 ▍₴»: число, курсор brand, знак валюти другорядним
   const m = val.match(/^(.*?)\s*([^\d\s.,−-]+)$/);
   return `<div class="expr num">${hasOp ? esc(ed.expr) + ' =' : ''}</div>
@@ -921,7 +926,8 @@ function edAmountHtml(hasOp, v, a) {
 }
 
 // У редакторі копійки показуємо лише якщо вони справді є (напр. при редагуванні імпортованої операції).
-const edMoney = (m, cur) => (m % 100 ? U.fmtMoney(m, cur) : fmtMoney(m, cur));
+// У редакторі сума, яку набираєш, видна завжди (reveal); для тостів — reveal = false, тоді діє «Сховати суми».
+const edMoney = (m, cur, reveal = true) => (!reveal && state.settings.hideAmounts ? fmtMoney(m, cur) : m % 100 ? U.fmtMoney(m, cur) : fmtMoney(m, cur, { reveal: true }));
 
 function updateEdAmount() {
   const el = $('#ed-amount');
@@ -1019,7 +1025,7 @@ async function saveEditor() {
   const isNew = !ed.id;
   closeSheet();
   render();
-  toast(warn ?? `${c.name}: ${t.type === 'expense' ? '−' : '+'}${edMoney(t.amount, acc(t.accountId).currency)}${isNew ? '' : ' · збережено'}`, { label: 'Підсумок', fn: () => openSummary() });
+  toast(warn ?? `${c.name}: ${state.settings.hideAmounts ? '' : t.type === 'expense' ? '−' : '+'}${edMoney(t.amount, acc(t.accountId).currency, false)}${isNew ? '' : ' · збережено'}`, { label: 'Підсумок', fn: () => openSummary() });
   persistStorage();
 }
 
@@ -1321,6 +1327,7 @@ function settingsSheet() {
       <div class="section-t">Дані</div>
       <div class="card">
         <label class="row tap"><span class="ico ui">${ic('wallet')}</span><span class="mid"><div class="t1">Кілька рахунків</div><div class="t2">Готівка, картки, валюти, перекази</div></span><input type="checkbox" class="switch" data-in="multiAcc" ${multi() ? 'checked' : ''}></label>
+        <label class="row tap"><span class="ico ui">${ic('eyeOff')}</span><span class="mid"><div class="t1">Сховати суми</div><div class="t2">Суми показуються як •••. Графіки й відсотки лишаються</div></span><input type="checkbox" class="switch" data-in="hideAmounts" ${state.settings.hideAmounts ? 'checked' : ''}></label>
         <button class="row" data-a="openCategories"><span class="ico ui">${ic('grid')}</span><span class="mid"><div class="t1">Категорії</div><div class="t2">${catsOf('expense').length} витрат · ${catsOf('income').length} доходів</div></span>${ic('chevR')}</button>
         <button class="row" data-a="openImport"><span class="ico ui">${ic('import')}</span><span class="mid"><div class="t1">Імпорт з Monefy</div><div class="t2">CSV-файл з Monefy → Налаштування → Експорт</div></span>${ic('chevR')}</button>
       </div>
@@ -1568,6 +1575,7 @@ const actions = {
   opsCatSet: (d) => { ui.opsCat = d.id || null; closeSheet(); render(); },
   opsType: (d) => { ui.opsType = d.type || null; render(); },
   tabExpand: () => setTabCollapsed(false),
+  toggleHide: () => { state.settings.hideAmounts = !state.settings.hideAmounts; saveSettings(); render(); },
 
   addTx: (d) => openEditor({ type: d.type, categoryId: d.cat || null }),
   editTx: (d) => {
@@ -1679,6 +1687,7 @@ const inputs = {
     const v = U.calcExpr(el.value);
     if (v > 0) { state.settings.rates[el.dataset.cur] = v; state.settings.autoRates = false; saveSettings(); render(); refreshSheet(); }
   },
+  hideAmounts: async (el) => { state.settings.hideAmounts = el.checked; await saveSettings(); refreshSheet(); render(); },
   multiAcc: async (el) => {
     state.settings.multiAccount = el.checked;
     await saveSettings();

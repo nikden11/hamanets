@@ -41,6 +41,7 @@ export const DEFAULT_SETTINGS = {
   ratesDate: null,
   autoRates: true,
   theme: 'auto',
+  hideAmounts: false, // «Сховати суми» (P2-9): суми на екранах як «••• ₴»
 };
 
 // Іконки — ключі лінійних іконок дизайн-системи (див. CAT_ICONS у app.js).

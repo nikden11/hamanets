@@ -29,7 +29,10 @@ const nf0 = new Intl.NumberFormat('uk-UA', { maximumFractionDigits: 0 });
 
 // 123456 -> "1 234,56 ₴"
 // whole: показ цілими (копійки округлюються лише при показі — дизайн-система «суми без копійок»)
-export function fmtMoney(minor, currency = 'UAH', { short = false, sign = false, whole = false } = {}) {
+// hide: «Сховати суми» (P2-9) — замість числа маска «••• ₴» без знака; валюта лишається.
+export const MONEY_MASK = '•••';
+export function fmtMoney(minor, currency = 'UAH', { short = false, sign = false, whole = false, hide = false } = {}) {
+  if (hide) return `${MONEY_MASK} ${CURRENCY_SYMBOLS[currency] ?? cleanCur(currency, '')}`;
   const v = fromMinor(minor);
   const abs = whole ? Math.round(Math.abs(v)) : Math.abs(v);
   const num = whole || (short && abs >= 1000) ? nf0.format(Math.round(abs)) : nf.format(abs);

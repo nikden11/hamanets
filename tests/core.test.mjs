@@ -271,3 +271,10 @@ test('restBudget: решта загального бюджету на катег
   const full = restBudget([{ ...g, amount: 12000 }, a, b]); // категорії «з'їли» весь загальний — не перевищення
   assert.ok(full.noRoom && full.ratio === 0 && full.amount === -3000);
 });
+
+test('fmtMoney: «Сховати суми» — маска без знака, валюта лишається', async () => {
+  const U = await import('../js/util.js');
+  assert.equal(U.fmtMoney(-24500, 'UAH', { whole: true, hide: true }), '••• ₴');
+  assert.equal(U.fmtMoney(169408, 'USD', { sign: true, hide: true }), '••• $');
+  assert.match(U.fmtMoney(-24500, 'UAH', { whole: true }), /^−245\s₴$/);
+});
