@@ -4,7 +4,7 @@ import * as U from './util.js';
 import { summarize, accountBalances, budgetProgress, monthlyTotals, convert, categoryOrder, ringLayout, ringOrder, monthPace, dailyCumulative, dailyAllowance, suggestCategory, budgetCrossing, restBudget } from './calc.js';
 import { parseMonefy, buildImport } from './monefy.js';
 
-export const APP_VERSION = '1.5.2';
+export const APP_VERSION = '1.5.3';
 
 const { esc } = U;
 const fmtMoney = (m, cur, o = {}) => U.fmtMoney(m, cur, { whole: true, ...o });
@@ -531,6 +531,7 @@ function viewStatsMonth() {
   const budgetCard = items.length ? `<section class="card s-card">
     <div class="s-h"><span>Бюджети</span><span class="muted">${isCur ? `залишилось ${left} ${plural(left, 'день', 'дні', 'днів')}` : ''}</span></div>
     ${sItems.map((b) => {
+      if (b.noRoom) return restNoRoom(b, cur, 's-bud');
       const c = b.categoryId ? cat(b.categoryId) ?? NO_CAT : null;
       const over = b.ratio > 1, near = !over && b.ratio >= 0.85;
       const col = c ? catColor(c) : 'var(--accent)';
@@ -692,6 +693,17 @@ function withRest(items) {
   return [...items.slice(0, i + 1), r, ...items.slice(i + 1)];
 }
 const REST_NAME = 'Інші категорії';
+// Бюджети категорій забрали весь загальний: не червоне «перевищено», а сіре пояснення (Денис, 2026-12-07)
+function restNoRoom(b, cur, cls) {
+  const more = -b.amount;
+  const txt = more > 0 ? `Бюджети категорій більші за загальний на ${fmtMoney(more, cur)}` : 'Бюджети категорій розписали весь загальний';
+  const spent = b.spent > 0 ? ` · поза ними витрачено ${fmtMoney(b.spent, cur)}` : '';
+  return cls === 'budget'
+    ? `<button class="budget rest-none" style="display:block;width:100%;text-align:left" data-a="editBudget" data-id="${b.id}">
+        <div class="top-l"><span class="ico total rest">${ic('grid')}</span><span class="nm">${REST_NAME}<small>${txt}${spent}</small></span></div></button>`
+    : `<button class="s-bud rest-none" data-a="editBudget" data-id="${b.id}" style="--c:var(--muted)"><span class="ico">${ic('grid')}</span>
+        <span class="mid"><span class="t"><span class="n">${REST_NAME}</span></span><span class="sub">${txt}${spent}</span></span></button>`;
+}
 
 function viewBudgets() {
   const r = U.periodRange('month', ui.budgetAnchor);
@@ -704,6 +716,7 @@ function viewBudgets() {
   const cur = base();
 
   const body = items.length ? `<div class="card">${all.map((b) => {
+    if (b.noRoom) return restNoRoom(b, cur, 'budget');
     const c = b.rest ? { name: REST_NAME, rest: true } : b.categoryId ? cat(b.categoryId) ?? NO_CAT : { name: 'Загальний бюджет', total: true };
     const pct = Math.min(b.ratio, 1) * 100;
     const over = b.ratio > 1, near = !over && b.ratio >= 0.85; // ≥ 85% — «Майже вичерпано» (аудит 2.6)

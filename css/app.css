@@ -579,3 +579,4 @@ html.kb-open .ops-search { left: 16px; bottom: calc(var(--kb, 0px) + 8px); trans
 
 /* «Інші категорії» — решта загального бюджету */
 .budget .nm small { display: block; font-size: 12px; line-height: 16px; font-weight: 400; color: var(--muted); }
+.s-bud .sub { font-size: 12px; line-height: 16px; color: var(--muted); }

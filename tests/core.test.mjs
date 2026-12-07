@@ -268,5 +268,6 @@ test('restBudget: решта загального бюджету на катег
   assert.ok(r.rest && r.id === 'g');
   assert.equal(restBudget([g]), null);
   assert.equal(restBudget([a, b]), null);
-  assert.equal(restBudget([{ ...g, amount: 12000 }, a, b]).ratio, 2); // категорії «з'їли» весь загальний, а витрати є
+  const full = restBudget([{ ...g, amount: 12000 }, a, b]); // категорії «з'їли» весь загальний — не перевищення
+  assert.ok(full.noRoom && full.ratio === 0 && full.amount === -3000);
 });

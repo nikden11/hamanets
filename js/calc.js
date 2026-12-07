@@ -280,5 +280,6 @@ export function restBudget(progress) {
   if (!g || !cats.length) return null;
   const amount = g.amount - cats.reduce((s, b) => s + b.amount, 0);
   const spent = Math.max(0, g.spent - cats.reduce((s, b) => s + b.spent, 0));
-  return { id: g.id, rest: true, categoryId: null, amount, spent, left: amount - spent, ratio: amount > 0 ? spent / amount : spent > 0 ? 2 : 0 };
+  // noRoom: бюджети категорій уже забрали весь загальний (або більше) — це не перевищення, а «місця не лишилось»
+  return { id: g.id, rest: true, categoryId: null, amount, spent, left: amount - spent, noRoom: amount <= 0, ratio: amount > 0 ? spent / amount : 0 };
 }
