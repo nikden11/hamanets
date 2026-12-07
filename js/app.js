@@ -1,10 +1,11 @@
 // Гаманець — особистий облік витрат. Інтерфейс.
-import { state, load, put, remove, removeMany, putMany, commit, saveSettings, replaceAll, resetToDefaults, snapshot, sortAll } from './db.js';
+import { state, load, put, remove, removeMany, putMany, commit, saveSettings, saveMono, replaceAll, resetToDefaults, snapshot, sortAll } from './db.js';
 import * as U from './util.js';
 import { summarize, accountBalances, budgetProgress, monthlyTotals, convert, categoryOrder, ringLayout, ringOrder, monthPace, dailyCumulative, dailyAllowance, suggestCategory, budgetCrossing, restBudget } from './calc.js';
 import { parseMonefy, buildImport } from './monefy.js';
+import { MONO_API, MONO_GAP_MS, MONO_CUR, monoRanges, monoToTx, monoMatch } from './mono.js';
 
-export const APP_VERSION = '1.6.0';
+export const APP_VERSION = '1.7.0';
 
 const { esc } = U;
 // Усі суми на екранах ідуть сюди: при «Сховати суми» — маска «••• ₴»; { reveal: true } — лише сума, яку набираєш у редакторі, і «Зберегти».
@@ -1331,6 +1332,10 @@ function settingsSheet() {
         <button class="row" data-a="openCategories"><span class="ico ui">${ic('grid')}</span><span class="mid"><div class="t1">Категорії</div><div class="t2">${catsOf('expense').length} витрат · ${catsOf('income').length} доходів</div></span>${ic('chevR')}</button>
         <button class="row" data-a="openImport"><span class="ico ui">${ic('import')}</span><span class="mid"><div class="t1">Імпорт з Monefy</div><div class="t2">CSV-файл з Monefy → Налаштування → Експорт</div></span>${ic('chevR')}</button>
       </div>
+      <div class="section-t">Експерименти</div>
+      <div class="card">
+        <button class="row" data-a="openMono"><span class="ico ui">${ic('card')}</span><span class="mid"><div class="t1">Імпорт з monobank <span class="exp-badge">експеримент</span></div><div class="t2">${state.mono?.token ? (state.mono.lastSync ? `Останнє завантаження: ${U.fmtDate(new Date(state.mono.lastSync * 1000).toISOString().slice(0, 10))}` : 'Токен збережено') : 'Операції з картки за токеном'}</div></span>${ic('chevR')}</button>
+      </div>
       <div class="section-t">Валюти</div>
       <div class="card"><div class="form" style="padding:14px 16px">
         <div class="field"><label>Базова валюта (загальний баланс, бюджети)</label><select data-in="baseCur">${U.CURRENCIES.map((c) => `<option ${c === s.baseCurrency ? 'selected' : ''}>${c}</option>`).join('')}</select></div>
@@ -1484,6 +1489,224 @@ async function runImport() {
   persistStorage();
 }
 
+// ---------- Імпорт з monobank (експеримент #16) ----------
+// Токен — лише на цьому телефоні (meta 'mono'), не потрапляє в резервну копію, експорт і консоль.
+// Для перевірки без токена: window.__monoFixture = { client: {...}, statements: { [accountId]: [...] } }.
+let mono = null; // стан шторки
+const MONO_TYPE = { black: 'Чорна', white: 'Біла', platinum: 'Platinum', iron: 'Iron', fop: 'ФОП', yellow: 'Жовта', eAid: 'єПідтримка', madeInUkraine: 'Made in Ukraine' };
+
+async function monoFetch(path, token) {
+  const fx = window.__monoFixture;
+  if (fx) {
+    await new Promise((r) => setTimeout(r, 200));
+    if (path === '/personal/client-info') return fx.client;
+    const [, , acc, from, to] = path.split('/').filter(Boolean).length ? path.split('/').filter(Boolean) : [];
+    return (fx.statements?.[acc] ?? []).filter((x) => x.time >= +from && x.time <= +to).sort((a, b) => b.time - a.time);
+  }
+  let r;
+  try { r = await fetch(MONO_API + path, { headers: { 'X-Token': token } }); } catch { throw new Error('Немає інтернету — monobank недоступний'); }
+  if (r.status === 429) throw new Error('monobank просить зачекати хвилину — спробуйте трохи пізніше');
+  if (r.status === 401 || r.status === 403) throw new Error('monobank не прийняв токен — перевірте, чи скопійовано повністю');
+  if (!r.ok) throw new Error(`monobank відповів помилкою ${r.status}`);
+  return r.json();
+}
+
+function monoSheet() {
+  const m = state.mono;
+  mono = { stage: m?.token ? 'cards' : 'token', token: '', client: m?.client ?? null, busy: false, err: '', since: 'auto', cands: [], wait: 0 };
+  openSheet({ full: true, cls: 'mono-sheet', render: renderMono, onClose: () => { if (mono) mono.cancel = true; clearInterval(mono?.timer); mono = null; } });
+  if (m?.token && !m.client) monoCheck(m.token);
+}
+
+function renderMono() {
+  const m = state.mono;
+  const err = mono.err ? `<div class="errs">${esc(mono.err)}</div>` : '';
+  if (mono.stage === 'token') {
+    return `${sheetHead('Імпорт з monobank')}<div class="sheet-b"><div class="form">
+      <div class="card card-pad" style="margin:0"><span class="exp-badge">експеримент</span>
+        <p style="margin:8px 0 0">Отримайте токен на <b>api.monobank.ua</b> (вхід через застосунок monobank). Токен дає лише перегляд виписки, платити ним не можна. Зберігається тільки на цьому телефоні й не потрапляє в резервну копію.</p></div>
+      <div class="field"><label>Токен</label><input type="password" autocomplete="off" autocapitalize="off" spellcheck="false" data-in="monoToken" placeholder="u3Kd…" value=""></div>
+      ${err}
+      <button class="btn block" data-a="monoCheck" ${mono.busy ? 'disabled' : ''}>${mono.busy ? 'Перевіряю…' : `${ic('check')} Перевірити`}</button>
+    </div></div>`;
+  }
+  if (mono.stage === 'cards') {
+    const accs = (mono.client?.accounts ?? []);
+    const sel = new Set(m?.cards ?? []);
+    const since = m?.lastSync ? `від останнього завантаження (${U.fmtDate(new Date(m.lastSync * 1000).toISOString().slice(0, 10))})` : 'з 1-го числа цього місяця';
+    return `${sheetHead('Імпорт з monobank')}<div class="sheet-b"><div class="form">
+      ${mono.client ? `<div class="section-t" style="padding:0 4px">Картки</div>
+      <div class="card" style="margin:0">${accs.map((a) => {
+        const pan = (a.maskedPan?.[0] ?? '').slice(-4);
+        const cur = MONO_CUR[a.currencyCode] ?? '?';
+        return `<label class="row tap"><span class="ico ui">${ic('card')}</span><span class="mid"><div class="t1">${MONO_TYPE[a.type] ?? esc(a.type ?? 'Рахунок')}${pan ? ` ·· ${pan}` : ''}</div><div class="t2">${cur}${a.iban ? '' : ''}</div></span>
+          ${multi() ? `<select data-in="monoMap" data-id="${esc(a.id)}" style="max-width:110px">${accounts().map((x) => `<option value="${x.id}" ${(m?.cardMap?.[a.id] ?? defaultAccId()) === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select>` : ''}
+          <input type="checkbox" class="switch" data-in="monoCard" data-id="${esc(a.id)}" ${sel.has(a.id) ? 'checked' : ''}></label>`;
+      }).join('')}</div>
+      <div class="field"><label>Період</label><select data-in="monoSince">
+        <option value="auto" ${mono.since === 'auto' ? 'selected' : ''}>${since}</option>
+        <option value="1" ${mono.since === '1' ? 'selected' : ''}>Раніше: з 1-го числа минулого місяця</option>
+        <option value="2" ${mono.since === '2' ? 'selected' : ''}>Раніше: 2 місяці тому</option>
+        <option value="3" ${mono.since === '3' ? 'selected' : ''}>Раніше: 3 місяці тому</option></select></div>
+      ${err}
+      <button class="btn block" data-a="monoLoad" ${!sel.size ? 'disabled' : ''}>${ic('down')} Завантажити операції</button>
+      <p class="hint">monobank дозволяє 1 запит на хвилину, тож за кілька місяців або карток це займе кілька хвилин. Шторку можна закрити — завантаження зупиниться.</p>`
+      : `${err || '<p class="hint">Отримую список карток…</p>'}`}
+      <button class="btn block danger" data-a="monoForget">${ic('trash')} Видалити токен</button>
+    </div></div>`;
+  }
+  if (mono.stage === 'loading') {
+    return `${sheetHead('Імпорт з monobank')}<div class="sheet-b"><div class="form">
+      <div class="card card-pad" style="margin:0"><b>Завантажую виписку…</b>
+        <p class="muted" style="margin:6px 0 0">Запит ${mono.step} з ${mono.total}${mono.wait > 0 ? ` · наступний через <span class="num" id="mono-wait">${mono.wait}</span> с` : ''}</p>
+        <p class="muted" style="margin:4px 0 0">Отримано операцій: ${mono.got}</p></div>
+      ${err}
+      <button class="btn block ghost" data-a="closeSheet">Скасувати</button>
+    </div></div>`;
+  }
+  // попередній перегляд
+  const c = mono.cands;
+  const on = c.filter((x) => x.on && !x.linked);
+  const n = (f) => c.filter(f).length;
+  return `${sheetHead('Перевірка імпорту')}<div class="sheet-b"><div class="form">
+    <div class="imp-stats">
+      <div><b>${n((x) => x.kind === 'fresh')}</b><small>нових</small></div>
+      <div><b>${mono.existing}</b><small>вже є</small></div>
+      <div><b>${n((x) => x.kind === 'similar')}</b><small>схожих на внесені вручну</small></div>
+      <div><b>${n((x) => x.transfer)}</b><small>переказів</small></div>
+    </div>
+    ${mono.skipped ? `<p class="hint">Пропущено ${mono.skipped} (невідома валюта або нульова сума).</p>` : ''}
+    ${err}
+    ${c.length ? `<div class="card mono-list" style="margin:0">${c.map((x, i) => monoRow(x, i)).join('')}</div>` : '<div class="empty">Нових операцій немає</div>'}
+    <button class="btn block" data-a="monoAdd" ${on.length || c.some((x) => x.linked) ? '' : 'disabled'}>${ic('check')} Додати ${on.length}${c.some((x) => x.linked) ? ` · зв'язати ${n((x) => x.linked)}` : ''}</button>
+  </div></div>`;
+}
+
+function monoRow(x, i) {
+  const t = x.tx, cat0 = t.categoryId ? cat(t.categoryId) : null, a = acc(t.accountId);
+  const sim = x.kind === 'similar' ? state.txs.find((y) => y.id === x.txId) : null;
+  const note = x.transfer ? 'схоже на переказ' : x.curMismatch ? `валюта картки ${x.curMismatch} ≠ рахунку` : '';
+  return `<div class="mono-row ${x.on ? 'on' : ''} ${x.needsCat && !t.categoryId ? 'need' : ''}">
+    <label class="mono-chk"><input type="checkbox" data-in="monoOn" data-i="${i}" ${x.on ? 'checked' : ''} ${x.linked ? 'disabled' : ''} aria-label="Додати"></label>
+    <div class="mid"><div class="t1">${esc(t.note || '—')}</div>
+      <div class="t2">${U.fmtDate(t.date)}${note ? ` · ${note}` : ''}</div>
+      <button class="chip mono-cat" data-a="monoCat" data-i="${i}" ${cat0 ? `style="--c:${catColor(cat0)}"` : ''}>${cat0 ? `<span class="dot">${catIco(cat0)}</span>${esc(cat0.name)}` : 'Оберіть категорію'}</button>
+      ${sim ? `<div class="mono-sim">Схоже на вашу: ${esc((cat(sim.categoryId) ?? NO_CAT).name)}, ${fmtMoney(sim.amount, acc(sim.accountId)?.currency ?? base())}, ${U.fmtDate(sim.date)}
+        <button class="chip ${x.linked ? 'on' : ''}" data-a="monoLink" data-i="${i}">${x.linked ? `${ic('check')} Зв'язано` : "Зв'язати"}</button></div>` : ''}
+    </div>
+    <span class="amt num ${t.type === 'expense' ? 'exp' : 'inc'}">${state.settings.hideAmounts ? '' : t.type === 'expense' ? '−' : '+'}${fmtMoney(t.amount, x.curMismatch ?? a?.currency ?? base())}</span>
+  </div>`;
+}
+
+const defaultAccId = () => (acc(state.settings.lastAccountId) && !acc(state.settings.lastAccountId).archived ? state.settings.lastAccountId : accounts()[0]?.id);
+
+async function monoCheck(tokenArg) {
+  const token = (tokenArg ?? mono.token).trim();
+  if (!token) { mono.err = 'Вставте токен'; return refreshSheet(); }
+  mono.busy = true; mono.err = ''; refreshSheet();
+  try {
+    const client = await monoFetch('/personal/client-info', token);
+    const accs = client.accounts ?? [];
+    const prev = state.mono ?? {};
+    const black = accs.find((a) => a.type === 'black' && a.currencyCode === 980) ?? accs.find((a) => a.currencyCode === 980) ?? accs[0];
+    state.mono = { ...prev, token, client: { accounts: accs.map((a) => ({ id: a.id, type: a.type, currencyCode: a.currencyCode, maskedPan: a.maskedPan })) },
+      cards: prev.cards?.length ? prev.cards.filter((id) => accs.some((a) => a.id === id)) : black ? [black.id] : [], cardMap: prev.cardMap ?? {} };
+    await saveMono();
+    if (!mono) return;
+    mono.client = state.mono.client; mono.stage = 'cards';
+  } catch (e) { if (mono) mono.err = e.message; }
+  if (mono) { mono.busy = false; refreshSheet(); }
+}
+
+async function monoLoad() {
+  const m = state.mono;
+  const now = Math.floor(Date.now() / 1000);
+  const d = new Date();
+  const back = mono.since === 'auto' ? 0 : +mono.since;
+  let from = mono.since === 'auto' && m.lastSync ? m.lastSync + 1 : Math.floor(new Date(d.getFullYear(), d.getMonth() - back, 1).getTime() / 1000);
+  const jobs = [];
+  for (const id of m.cards) for (const [a, b] of monoRanges(from, now)) jobs.push({ id, a, b });
+  Object.assign(mono, { stage: 'loading', step: 0, total: jobs.length, got: 0, err: '', cancel: false });
+  refreshSheet();
+  const raw = [];
+  let lastCall = 0;
+  try {
+    while (jobs.length) {
+      const j = jobs.shift();
+      const gap = window.__monoFixture?.gapMs ?? MONO_GAP_MS; // фікстура для перевірки може скоротити паузу
+      const left = lastCall ? gap - (Date.now() - lastCall) : 0;
+      if (left > 0) await monoWait(left);
+      if (!mono || mono.cancel) return;
+      mono.step++; refreshSheet();
+      lastCall = Date.now();
+      const items = await monoFetch(`/personal/statement/${j.id}/${j.a}/${j.b}`, m.token);
+      if (!mono || mono.cancel) return;
+      for (const it of items) raw.push({ it, card: j.id });
+      mono.got = raw.length;
+      // 500 — ліміт однієї відповіді: дозапит до часу найстарішої
+      if (items.length >= 500) { jobs.unshift({ id: j.id, a: j.a, b: Math.min(...items.map((x) => x.time)) - 1 }); mono.total++; }
+    }
+  } catch (e) { if (mono) { mono.err = e.message; mono.stage = 'cards'; refreshSheet(); } return; }
+  monoPrepare(raw);
+}
+
+function monoWait(ms) {
+  return new Promise((res) => {
+    const end = Date.now() + ms;
+    mono.wait = Math.ceil(ms / 1000); refreshSheet();
+    mono.timer = setInterval(() => {
+      if (!mono || mono.cancel) { clearInterval(mono?.timer); return res(); }
+      mono.wait = Math.max(0, Math.ceil((end - Date.now()) / 1000));
+      const el = $('#mono-wait'); if (el) el.textContent = mono.wait;
+      if (Date.now() >= end) { clearInterval(mono.timer); mono.wait = 0; res(); }
+    }, 1000);
+  });
+}
+
+function monoPrepare(raw) {
+  const m = state.mono;
+  let skipped = 0;
+  const cands = [];
+  for (const { it, card } of raw) {
+    const accountId = multi() ? (m.cardMap?.[card] ?? defaultAccId()) : defaultAccId();
+    const c = monoToTx(it, { accountId, currency: acc(accountId)?.currency, cats: state.categories, txs: state.txs, keyOf: catKey });
+    if (c.skip) { skipped++; continue; }
+    cands.push({ ...c, time: it.time });
+  }
+  const r = monoMatch(cands, state.txs);
+  const all = [...r.fresh.map((c) => ({ ...c, kind: 'fresh' })), ...r.similar.map((c) => ({ ...c, kind: 'similar' }))]
+    .sort((a, b) => b.time - a.time)
+    .map((c) => ({ ...c, on: c.kind === 'fresh' && !c.transfer && !c.needsCat && !c.curMismatch, linked: false }));
+  const maxTime = Math.max(0, ...raw.map((x) => x.it.time));
+  Object.assign(mono, { stage: 'preview', cands: all, existing: r.existing.length, skipped, maxTime });
+  refreshSheet();
+}
+
+async function monoAdd() {
+  const add = mono.cands.filter((x) => x.on && !x.linked && x.tx.categoryId).map((x) => ({ ...x.tx, id: U.uid() }));
+  const miss = mono.cands.filter((x) => x.on && !x.linked && !x.tx.categoryId).length;
+  if (miss) { mono.err = `Оберіть категорію для ${miss} позначених операцій або зніміть з них галочку`; return refreshSheet(); }
+  const links = mono.cands.filter((x) => x.linked).map((x) => ({ ...state.txs.find((t) => t.id === x.txId), bankId: x.tx.bankId }));
+  const lastSync = Math.max(state.mono.lastSync ?? 0, mono.maxTime || 0) || state.mono.lastSync;
+  const meta = { ...state.mono, id: 'mono', lastSync };
+  await commit({ txs: [...add, ...links], meta: [meta] });
+  for (const t of links) { const i = state.txs.findIndex((x) => x.id === t.id); if (i >= 0) state.txs[i] = t; }
+  state.txs.push(...add);
+  state.mono = meta;
+  sortAll();
+  closeSheet(); closeSheet();
+  render();
+  toast(`Додано ${add.length} ${plural(add.length, 'операцію', 'операції', 'операцій')} з monobank${links.length ? ` · зв'язано ${links.length}` : ''}`);
+  persistStorage();
+}
+
+// вибір категорії для рядка попереднього перегляду
+function monoCatSheet(i) {
+  const x = mono.cands[i];
+  openSheet({ full: true, render: () => `${sheetHead(x.tx.type === 'expense' ? 'Категорія витрати' : 'Категорія доходу')}
+    <div class="sheet-b"><div class="cat-grid">${catsOf(x.tx.type).map((c) => `<button class="cat-tile ${c.id === x.tx.categoryId ? 'sel' : ''}" style="--c:${catColor(c)}" data-a="monoCatSet" data-i="${i}" data-id="${c.id}"><span class="ico">${catIco(c)}</span><span>${esc(c.name)}</span></button>`).join('')}</div></div>` });
+}
+
 // ---------- Резервні копії ----------
 async function shareOrDownload(name, text, mime) {
   const file = new File([text], name, { type: mime });
@@ -1575,6 +1798,14 @@ const actions = {
   opsCatSet: (d) => { ui.opsCat = d.id || null; closeSheet(); render(); },
   opsType: (d) => { ui.opsType = d.type || null; render(); },
   tabExpand: () => setTabCollapsed(false),
+  openMono: () => monoSheet(),
+  monoCheck: () => monoCheck(),
+  monoLoad: () => monoLoad(),
+  monoForget: async () => { if (!confirm('Видалити токен monobank з цього телефона?')) return; state.mono = null; await saveMono(); closeSheet(); refreshSheet(); toast('Токен видалено'); },
+  monoCat: (d) => monoCatSheet(+d.i),
+  monoCatSet: (d) => { const x = mono.cands[+d.i]; x.tx.categoryId = d.id; x.needsCat = false; if (!x.transfer) x.on = true; closeSheet(); refreshSheet(); },
+  monoLink: (d) => { const x = mono.cands[+d.i]; x.linked = !x.linked; if (x.linked) x.on = false; refreshSheet(); },
+  monoAdd: () => monoAdd(),
   toggleHide: () => { state.settings.hideAmounts = !state.settings.hideAmounts; saveSettings(); render(); },
 
   addTx: (d) => openEditor({ type: d.type, categoryId: d.cat || null }),
@@ -1687,6 +1918,11 @@ const inputs = {
     const v = U.calcExpr(el.value);
     if (v > 0) { state.settings.rates[el.dataset.cur] = v; state.settings.autoRates = false; saveSettings(); render(); refreshSheet(); }
   },
+  monoToken: (el) => { mono.token = el.value; },
+  monoCard: async (el) => { const s = new Set(state.mono.cards ?? []); if (el.checked) s.add(el.dataset.id); else s.delete(el.dataset.id); state.mono.cards = [...s]; await saveMono(); refreshSheet(); },
+  monoMap: async (el) => { state.mono.cardMap = { ...(state.mono.cardMap ?? {}), [el.dataset.id]: el.value }; await saveMono(); },
+  monoSince: (el) => { mono.since = el.value; },
+  monoOn: (el) => { const x = mono.cands[+el.dataset.i]; x.on = el.checked; refreshSheet(); },
   hideAmounts: async (el) => { state.settings.hideAmounts = el.checked; await saveSettings(); refreshSheet(); render(); },
   multiAcc: async (el) => {
     state.settings.multiAccount = el.checked;

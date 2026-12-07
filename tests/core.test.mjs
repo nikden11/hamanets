@@ -278,3 +278,45 @@ test('fmtMoney: «Сховати суми» — маска без знака, в
   assert.equal(U.fmtMoney(169408, 'USD', { sign: true, hide: true }), '••• $');
   assert.match(U.fmtMoney(-24500, 'UAH', { whole: true }), /^−245\s₴$/);
 });
+
+test('mono: шматки ≤ 31 доби, перетворення, MCC, перекази, дублі', async () => {
+  const M = await import('../js/mono.js');
+  const D = 86400;
+  assert.deepEqual(M.monoRanges(0, 40 * D), [[0, 31 * D], [31 * D, 40 * D]]);
+  assert.deepEqual(M.monoRanges(0, 10), [[0, 10]]);
+  const cats = [
+    { id: 'food', type: 'expense', icon: 'groceries' }, { id: 'cafe', type: 'expense', icon: 'cafe' },
+    { id: 'car', type: 'expense', icon: 'car' }, { id: 'sal', type: 'income', icon: 'salary' },
+  ];
+  const t = (h) => Math.floor(Date.parse(`2026-12-0${h}T10:00:00`) / 1000);
+  const items = [
+    { id: 'a1', time: t(5), description: 'Сільпо', mcc: 5411, amount: -74000, currencyCode: 980 },
+    { id: 'a2', time: t(6), description: 'Aroma Kava', mcc: 5814, amount: -24500, currencyCode: 980 },
+    { id: 'a3', time: t(6), description: 'Паркування', mcc: 7523, amount: -3000, currencyCode: 980 },
+    { id: 'a4', time: t(6), description: 'З чорної картки', mcc: 4829, amount: -100000, currencyCode: 980 },
+    { id: 'a5', time: t(7), description: 'Зарплата', mcc: 4829, amount: 3000000, currencyCode: 980 },
+    { id: 'a6', time: t(7), description: 'Amazon', mcc: 5999, amount: -1500, currencyCode: 840 },
+    { id: 'a7', time: t(7), description: 'X', mcc: 5999, amount: -100, currencyCode: 999 },
+  ];
+  const txs = [
+    { id: 'm1', type: 'expense', amount: 24500, categoryId: 'cafe', date: '2026-12-05', note: 'кава' },   // ручна — схожа на a2
+    { id: 'm2', type: 'expense', amount: 74000, categoryId: 'food', date: '2026-12-05', note: 'Сільпо', bankId: 'mono:a1' },
+    { id: 'm3', type: 'income', amount: 3000000, categoryId: 'sal', date: '2026-11-01', note: 'Зарплата' },
+  ];
+  const conv = items.map((it) => M.monoToTx(it, { accountId: 'acc', currency: 'UAH', cats, txs }));
+  assert.equal(conv[0].tx.categoryId, 'food');            // за історією «Сільпо»
+  assert.equal(conv[0].tx.bankId, 'mono:a1');
+  assert.equal(conv[0].tx.amount, 74000);
+  assert.equal(conv[0].tx.date, '2026-12-05');
+  assert.equal(conv[1].tx.categoryId, 'cafe');            // MCC 5814
+  assert.equal(conv[2].tx.categoryId, 'car');             // 7523 → parking → немає → car
+  assert.ok(conv[3].transfer);                             // переказ між своїми
+  assert.equal(conv[4].tx.type, 'income');
+  assert.equal(conv[4].tx.categoryId, 'sal');             // дохід за історією
+  assert.equal(conv[5].curMismatch, 'USD');
+  assert.ok(conv[6].skip);
+  const r = M.monoMatch(conv.filter((c) => !c.skip), txs);
+  assert.deepEqual(r.existing.map((c) => c.tx.bankId), ['mono:a1']);
+  assert.deepEqual(r.similar.map((c) => [c.tx.bankId, c.txId]), [['mono:a2', 'm1']]);
+  assert.equal(r.fresh.length, 4);
+});

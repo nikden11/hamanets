@@ -582,3 +582,21 @@ html.kb-open .ops-search { left: 16px; bottom: calc(var(--kb, 0px) + 8px); trans
 .s-bud .sub { font-size: 12px; line-height: 16px; color: var(--muted); }
 .s-bud { padding: 6px 0; }
 .s-bud .meta { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; line-height: 16px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+/* ---------- Імпорт з monobank (експеримент) ---------- */
+.exp-badge { display: inline-block; font-size: 11px; line-height: 16px; font-weight: 600; padding: 0 7px; border-radius: 8px; vertical-align: 1px;
+  color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, transparent); letter-spacing: .02em; }
+.mono-row { display: flex; align-items: flex-start; gap: 10px; padding: 10px 14px; }
+.mono-row + .mono-row { border-top: .5px solid var(--line); }
+.mono-row:not(.on) .t1, .mono-row:not(.on) .amt { opacity: .55; }
+.mono-row .mid { flex: 1; min-width: 0; }
+.mono-row .t1 { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mono-row .t2 { font-size: 12px; line-height: 16px; color: var(--muted); margin-bottom: 6px; }
+.mono-row .amt { font-weight: 600; white-space: nowrap; padding-top: 1px; }
+.mono-row .amt.exp { color: var(--text); }
+.mono-chk input { width: 22px; height: 22px; accent-color: var(--accent); margin: 1px 0 0; }
+.mono-cat { height: 30px; font-size: 13px; padding: 0 10px; box-shadow: inset 0 0 0 .5px rgba(15, 27, 45, .12); }
+.mono-cat .dot { width: 22px; height: 22px; margin-left: -6px; }
+.mono-row.need .mono-cat { color: var(--warn); box-shadow: inset 0 0 0 1px var(--warn); }
+.mono-sim { margin-top: 6px; font-size: 12px; line-height: 16px; color: var(--muted); display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.mono-sim .chip { height: 28px; font-size: 13px; padding: 0 10px; }

@@ -73,6 +73,8 @@ export async function load() {
   const [accounts, categories, txs, budgets, meta] = all;
   state.settings = { ...DEFAULT_SETTINGS, ...(meta.find((m) => m.id === 'settings') ?? {}) };
   state.importKeys = meta.find((m) => m.id === 'importKeys')?.keys ?? [];
+  // monobank (експеримент #16): { id:'mono', token, cards, cardMap, lastSync } — окремий запис meta, НЕ входить у snapshot() (резервну копію)
+  state.mono = meta.find((m) => m.id === 'mono') ?? null;
   if (!accounts.length && !categories.length && !txs.length) {
     const { cats, accs } = seed();
     await putMany('categories', cats);
@@ -126,6 +128,11 @@ export async function saveSettings() {
   await putMany('meta', [state.settings]);
 }
 
+export async function saveMono() {
+  if (state.mono) await putMany('meta', [{ ...state.mono, id: 'mono' }]);
+  else { const { t, done } = tx(['meta'], 'readwrite'); t.objectStore('meta').delete('mono'); await done; }
+}
+
 export async function saveImportKeys() {
   await putMany('meta', [{ id: 'importKeys', keys: state.importKeys }]);
 }
@@ -143,7 +150,11 @@ export function sanitizeData(data) {
     ...c, id: str(c.id, 64), name: str(c.name, 60) || 'Категорія', icon: cleanIcon(c.icon), color: cleanColor(c.color),
   }));
   const txs = (data.txs ?? []).filter((t) => t?.id && isDate(t.date) && isInt(t.amount) && ['expense', 'income', 'transfer'].includes(t.type))
-    .map((t) => ({ ...t, id: str(t.id, 64), note: str(t.note) }));
+    .map((t) => {
+      const o = { ...t, id: str(t.id, 64), note: str(t.note) };
+      if (typeof t.bankId === 'string' && t.bankId.length <= 64) o.bankId = t.bankId; else delete o.bankId; // зв'язок з операцією банку
+      return o;
+    });
   const budgets = (data.budgets ?? []).filter((b) => b?.id && isInt(b.amount));
   const importKeys = Array.isArray(data.importKeys) ? data.importKeys.filter((k) => typeof k === 'string') : [];
   const st = data.settings ?? {};
@@ -174,7 +185,7 @@ export async function replaceAll(raw) {
   await done;
   Object.assign(state, {
     accounts: data.accounts, categories: data.categories, txs: data.txs, budgets: data.budgets,
-    settings, importKeys: data.importKeys,
+    settings, importKeys: data.importKeys, mono: null, // токен у резервну копію не входить — після відновлення його треба ввести знову
   });
   sortAll();
 }
