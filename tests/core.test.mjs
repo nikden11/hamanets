@@ -255,3 +255,18 @@ test('budgetCrossing: лише при перетині порогів 85 % і 10
   assert.equal(budgetCrossing({ before: 1100, after: 1200, limit: 1000 }), null);
   assert.equal(budgetCrossing({ before: 100, after: 200, limit: 0 }), null);
 });
+
+test('restBudget: решта загального бюджету на категорії без свого бюджету', async () => {
+  const { restBudget } = await import('../js/calc.js');
+  const g = { id: 'g', categoryId: null, amount: 30000, spent: 18000 };
+  const a = { id: 'a', categoryId: 'food', amount: 10000, spent: 9000 };
+  const b = { id: 'b', categoryId: 'cafe', amount: 5000, spent: 6000 };
+  const r = restBudget([g, a, b]);
+  assert.equal(r.amount, 15000);   // 30 000 − 10 000 − 5 000
+  assert.equal(r.spent, 3000);     // 18 000 − 9 000 − 6 000
+  assert.equal(r.left, 12000);
+  assert.ok(r.rest && r.id === 'g');
+  assert.equal(restBudget([g]), null);
+  assert.equal(restBudget([a, b]), null);
+  assert.equal(restBudget([{ ...g, amount: 12000 }, a, b]).ratio, 2); // категорії «з'їли» весь загальний, а витрати є
+});

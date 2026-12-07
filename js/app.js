@@ -1,10 +1,10 @@
 // Гаманець — особистий облік витрат. Інтерфейс.
 import { state, load, put, remove, removeMany, putMany, commit, saveSettings, replaceAll, resetToDefaults, snapshot, sortAll } from './db.js';
 import * as U from './util.js';
-import { summarize, accountBalances, budgetProgress, monthlyTotals, convert, categoryOrder, ringLayout, ringOrder, monthPace, dailyCumulative, dailyAllowance, suggestCategory, budgetCrossing } from './calc.js';
+import { summarize, accountBalances, budgetProgress, monthlyTotals, convert, categoryOrder, ringLayout, ringOrder, monthPace, dailyCumulative, dailyAllowance, suggestCategory, budgetCrossing, restBudget } from './calc.js';
 import { parseMonefy, buildImport } from './monefy.js';
 
-export const APP_VERSION = '1.5.1';
+export const APP_VERSION = '1.5.2';
 
 const { esc } = U;
 const fmtMoney = (m, cur, o = {}) => U.fmtMoney(m, cur, { whole: true, ...o });
@@ -527,9 +527,10 @@ function viewStatsMonth() {
   const items = budgetProgress({ budgets: state.budgets, txs: state.txs, accounts: state.accounts, start: r.start, end: r.end, base: cur, rates: rates() })
     .sort((a, b) => (a.categoryId ? 1 : 0) - (b.categoryId ? 1 : 0) || b.ratio - a.ratio);
   const left = isCur ? days - day + 1 : 0;
+  const sItems = withRest(items);
   const budgetCard = items.length ? `<section class="card s-card">
     <div class="s-h"><span>Бюджети</span><span class="muted">${isCur ? `залишилось ${left} ${plural(left, 'день', 'дні', 'днів')}` : ''}</span></div>
-    ${items.map((b) => {
+    ${sItems.map((b) => {
       const c = b.categoryId ? cat(b.categoryId) ?? NO_CAT : null;
       const over = b.ratio > 1, near = !over && b.ratio >= 0.85;
       const col = c ? catColor(c) : 'var(--accent)';
@@ -537,8 +538,8 @@ function viewStatsMonth() {
       const note = over ? `перевищено на ${fmtMoney(-b.left, cur)}` : near ? `${Math.round(b.ratio * 100)}% · майже вичерпано`
         : da ? `${fmtMoney(b.left, cur)} · ${fmtMoney(da.perDay, cur)}/день` : `ще ${fmtMoney(b.left, cur)}`;
       return `<button class="s-bud" data-a="editBudget" data-id="${b.id}" style="--c:${col}">
-        <span class="ico">${c ? catIco(c) : ic('target')}</span>
-        <span class="mid"><span class="t"><span class="n">${c ? esc(c.name) : 'Загальний бюджет'}</span><span class="num ${over ? 'over' : near ? 'near' : ''}">${note}</span></span>
+        <span class="ico">${c ? catIco(c) : ic(b.rest ? 'grid' : 'target')}</span>
+        <span class="mid"><span class="t"><span class="n">${c ? esc(c.name) : b.rest ? REST_NAME : 'Загальний бюджет'}</span><span class="num ${over ? 'over' : near ? 'near' : ''}">${note}</span></span>
         <span class="bar"><i style="width:${(Math.min(b.ratio, 1) * 100).toFixed(1)}%;background:${over ? 'var(--exp)' : near ? 'var(--warn)' : col}"></i></span></span>
       </button>`;
     }).join('')}</section>` : '';
@@ -683,23 +684,33 @@ function txRow(t, showAcc) {
 }
 
 // ---------- Бюджети ----------
+// «Інші категорії» — решта загального бюджету на категорії без свого бюджету (Денис, 2026-12-07); стоїть одразу після загального.
+function withRest(items) {
+  const r = restBudget(items);
+  if (!r) return items;
+  const i = items.findIndex((b) => !b.categoryId);
+  return [...items.slice(0, i + 1), r, ...items.slice(i + 1)];
+}
+const REST_NAME = 'Інші категорії';
+
 function viewBudgets() {
   const r = U.periodRange('month', ui.budgetAnchor);
   const items = budgetProgress({ budgets: state.budgets, txs: state.txs, accounts: state.accounts, start: r.start, end: r.end, base: base(), rates: rates() })
     .sort((a, b) => (a.categoryId ? 1 : 0) - (b.categoryId ? 1 : 0) || b.ratio - a.ratio);
+  const all = withRest(items);
   const t = U.today();
   const isCur = t >= r.start && t <= r.end;
   const daysLeft = isCur ? U.parseISO(r.end).getDate() - U.parseISO(t).getDate() + 1 : 0;
   const cur = base();
 
-  const body = items.length ? `<div class="card">${items.map((b) => {
-    const c = b.categoryId ? cat(b.categoryId) ?? NO_CAT : { name: 'Загальний бюджет', total: true };
+  const body = items.length ? `<div class="card">${all.map((b) => {
+    const c = b.rest ? { name: REST_NAME, rest: true } : b.categoryId ? cat(b.categoryId) ?? NO_CAT : { name: 'Загальний бюджет', total: true };
     const pct = Math.min(b.ratio, 1) * 100;
     const over = b.ratio > 1, near = !over && b.ratio >= 0.85; // ≥ 85% — «Майже вичерпано» (аудит 2.6)
-    const color = over ? 'var(--exp)' : near ? 'var(--warn)' : c.total ? 'var(--accent)' : catColor(c);
+    const color = over ? 'var(--exp)' : near ? 'var(--warn)' : c.total || c.rest ? 'var(--accent)' : catColor(c);
     const perDay = isCur && b.left > 0 ? ` · ≈${fmtMoney(Math.floor(b.left / daysLeft), cur, { short: true })}/день` : '';
-    return `<button class="budget ${over ? 'over-row' : ''}" style="display:block;width:100%;text-align:left;--c:${c.total ? 'var(--accent)' : catColor(c)}" data-a="editBudget" data-id="${b.id}">
-      <div class="top-l">${c.total ? `<span class="ico total">${ic('target')}</span>` : `<span class="ico">${catIco(c)}</span>`}<span class="nm">${esc(c.name)}</span><span class="num">${fmtMoney(b.spent, cur).replace(/\s?[^\d\s−+]+$/, '')} з ${fmtMoney(b.amount, cur)}</span></div>
+    return `<button class="budget ${over ? 'over-row' : ''}" style="display:block;width:100%;text-align:left;--c:${c.total || c.rest ? 'var(--accent)' : catColor(c)}" data-a="editBudget" data-id="${b.id}">
+      <div class="top-l">${c.rest ? `<span class="ico total rest">${ic('grid')}</span>` : c.total ? `<span class="ico total">${ic('target')}</span>` : `<span class="ico">${catIco(c)}</span>`}<span class="nm">${esc(c.name)}${c.rest ? '<small>решта загального бюджету</small>' : ''}</span><span class="num">${fmtMoney(b.spent, cur).replace(/\s?[^\d\s−+]+$/, '')} з ${fmtMoney(b.amount, cur)}</span></div>
       <div class="bar"><i style="width:${pct}%;background:${color}"></i></div>
       <div class="meta"><span class="${near ? 'near' : ''}">${Math.round(b.ratio * 100)}%${near ? ' · Майже вичерпано' : ''}</span><span class="${b.left < 0 ? 'over' : ''}">${b.left < 0 ? `Перевищено на ${fmtMoney(-b.left, cur)}` : `Залишилось ${fmtMoney(b.left, cur)}${perDay}`}</span></div>
     </button>`;

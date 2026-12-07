@@ -270,3 +270,15 @@ export function budgetCrossing({ before, after, limit }) {
   if (b < 0.85 && a >= 0.85) return 'near';
   return null;
 }
+
+// «Інші категорії» (прохання Дениса 2026-12-07): скільки лишилось загального бюджету на категорії БЕЗ власного бюджету.
+// Ліміт = загальний − сума бюджетів категорій; витрачено = загальні витрати − витрати в категоріях зі своїм бюджетом.
+// progress — результат budgetProgress. Немає загального або жодного категорійного — null.
+export function restBudget(progress) {
+  const g = progress.find((b) => !b.categoryId);
+  const cats = progress.filter((b) => b.categoryId);
+  if (!g || !cats.length) return null;
+  const amount = g.amount - cats.reduce((s, b) => s + b.amount, 0);
+  const spent = Math.max(0, g.spent - cats.reduce((s, b) => s + b.spent, 0));
+  return { id: g.id, rest: true, categoryId: null, amount, spent, left: amount - spent, ratio: amount > 0 ? spent / amount : spent > 0 ? 2 : 0 };
+}
