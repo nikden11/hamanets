@@ -603,3 +603,83 @@ html.kb-open .ops-search { left: 16px; bottom: calc(var(--kb, 0px) + 8px); trans
 /* операція з monobank — маленька позначка біля назви категорії */
 .bank-tag { display: inline-block; font-size: 10px; line-height: 15px; font-weight: 600; padding: 0 6px; border-radius: 7px; vertical-align: 2px; margin-left: 4px;
   color: var(--muted); background: var(--card-2); letter-spacing: .03em; }
+.rec-tag { padding: 0 5px; }
+.rec-tag svg.i { width: 11px; height: 11px; stroke-width: 2.2; vertical-align: -1.5px; }
+
+/* ---------- Регулярні платежі (P2-4) ---------- */
+/* Огляд: картка «До сплати» між кільцем і балансом */
+.due-card { margin: 4px 16px 0; padding: 12px 12px 12px 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px;
+  background: var(--card); border-radius: 24px; box-shadow: var(--shadow); }
+.due-card .ico, .due-row .ico { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; flex: none;
+  background: color-mix(in srgb, var(--c) 14%, transparent); color: var(--c); }
+.due-card .ico svg.ci { width: 22px; height: 22px; }
+.due-card .mid { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.due-card .t1 { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.due-card .t2 { font-size: 13px; line-height: 18px; color: var(--muted); }
+.due-card .t2.warn, .due-row .t2.warn { color: var(--warn); }
+.due-card .amt { font-weight: 600; font-size: 17px; white-space: nowrap; }
+.due-btns { flex-basis: 100%; display: flex; gap: 8px; }
+.due-pay { flex: 1; height: 44px; border-radius: 22px; padding: 0 16px; background: var(--accent); color: var(--on-accent); font-weight: 600; font-size: 16px; white-space: nowrap; }
+.due-n { height: 44px; border-radius: 22px; padding: 0 14px; font-size: 15px; font-weight: 500; color: var(--text); background: var(--card-2); white-space: nowrap; }
+.due-more { width: 44px; height: 44px; flex: none; }
+.due-more svg.i { stroke-width: 2.4; }
+.due-pay.pressed, .due-n.pressed { filter: brightness(.86); }
+.due-row .due-pay { flex: none; height: 36px; border-radius: 18px; font-size: 15px; padding: 0 14px; }
+.due-row .due-more { width: 36px; height: 36px; }
+/* невисокі екрани: компактний рядок 56px — іконка · назва · «Записати N ₴» · ⋯ */
+@media (max-height: 760px) {
+  .due-card { flex-wrap: nowrap; gap: 8px; padding: 8px 8px 8px 10px; min-height: 56px; border-radius: 28px; }
+  .due-card .ico { width: 36px; height: 36px; }
+  .due-card .ico svg.ci { width: 20px; height: 20px; }
+  .due-card .t2, .due-card .amt { display: none; }
+  .due-card.overdue .t1 { color: var(--warn); }
+  .due-btns { flex-basis: auto; flex: none; gap: 6px; }
+  .due-pay { flex: none; height: 40px; border-radius: 20px; padding: 0 14px; font-size: 15px; }
+  .due-n { height: 40px; padding: 0 10px; font-size: 14px; }
+  .due-more { width: 40px; height: 40px; }
+}
+/* Налаштування → список платежів і редактор */
+.rec-total { display: grid; grid-template-columns: 1fr 1fr; padding: 14px 4px; text-align: center; }
+.rec-total div { display: flex; flex-direction: column; gap: 2px; }
+.rec-total div + div { border-left: 1px solid var(--line); }
+.rec-total small { font-size: 13px; line-height: 18px; color: var(--muted); }
+.rec-total b { font-size: 22px; line-height: 28px; font-weight: 600; }
+.row.off .t1, .row.off .amt, .row.off .ico { opacity: .5; }
+.rec-guess { font-size: 15px; height: 36px; }
+.rec-guess .num { color: var(--muted); font-weight: 500; }
+.rec-form .seg { margin: 0; }
+.rec-form > .seg { margin-top: 4px; }
+.rec-two { display: grid; grid-template-columns: 1fr 96px; gap: 8px; }
+.rec-cat { width: 100%; display: flex; align-items: center; gap: 10px; height: 48px; padding: 0 14px 0 8px; border-radius: 12px;
+  background: var(--card); border: 1px solid var(--line-strong); font-size: 16px; text-align: left; }
+.rec-cat .dot { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; background: var(--c); color: var(--on-cat); flex: none; }
+.rec-cat .dot svg.ci { width: 18px; height: 18px; stroke-width: 2; }
+.rec-cat .n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rec-cat.none { padding-left: 14px; color: var(--muted); }
+.rec-cat svg.i { width: 18px; height: 18px; color: var(--muted); }
+.rec-on { margin: 0; }
+/* з карткою «До сплати» на невисоких екранах: баланс без другорядних рядків, кнопки нижчі — щоб усе стояло над таббаром */
+@media (max-height: 760px) {
+  .due-card .cn { display: none; }
+  .due-card { min-height: 52px; padding-top: 6px; padding-bottom: 6px; }
+  .has-due .balance-bar { min-height: 48px; padding-top: 8px; padding-bottom: 8px; }
+  .has-due .balance-bar .bc-sub { display: none; }
+  .has-due .big-actions { padding-top: 8px; }
+  .has-due .big-actions .big { height: 48px; min-height: 48px; }
+}
+.due-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; text-align: left; }
+.due-card .ico { position: relative; }
+.due-plus { display: none; position: absolute; top: -4px; right: -6px; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 9px;
+  font-size: 11px; line-height: 18px; font-weight: 600; font-style: normal; text-align: center; background: var(--accent); color: var(--on-accent); box-shadow: 0 0 0 2px var(--card); }
+@media (max-height: 760px) {
+  .due-main { gap: 8px; }
+  .due-card .due-n { display: none; }
+  .due-plus { display: block; }
+}
+.due-pay { display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
+.due-pay svg.i { display: none; width: 18px; height: 18px; stroke-width: 2.4; }
+.due-row .due-pay svg.i { display: block; }
+/* вузький екран (SE 1-го покоління): «✓ 900 ₴», щоб назва платежу влізла */
+@media (max-width: 340px) { .due-card .due-pay .lbl { display: none; } .due-card .due-pay svg.i { display: block; } .due-card .due-pay { padding: 0 12px; } }
+/* найнижчі екрани: картка «До сплати» стоїть замість рядка балансу (баланс — у «Підсумку», дотик до кільця) */
+@media (max-height: 600px) { .has-due .balance-bar { display: none; } }

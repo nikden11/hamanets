@@ -320,3 +320,73 @@ test('mono: шматки ≤ 31 доби, перетворення, MCC, пер�
   assert.deepEqual(r.similar.map((c) => [c.tx.bankId, c.txId]), [['mono:a2', 'm1']]);
   assert.equal(r.fresh.length, 4);
 });
+
+test('регулярні платежі: nextDue — кінець місяця, 29 лютого, тиждень, start', async () => {
+  const { nextDue } = await import('../js/calc.js');
+  const m31 = { every: 'month', day: 31, start: '2026-01-01' };
+  assert.equal(nextDue(m31, '2026-01-31'), '2026-02-28');
+  assert.equal(nextDue(m31, '2028-01-31'), '2028-02-29');
+  assert.equal(nextDue(m31, '2026-04-01'), '2026-04-30');
+  assert.equal(nextDue({ every: 'month', day: 12, start: '2026-12-20' }, '2026-01-01'), '2027-01-12');
+  assert.equal(nextDue({ every: 'month', day: 12, start: '2026-12-12' }, '2026-01-01'), '2026-12-12');
+  const feb29 = { every: 'year', day: 29, month: 2, start: '2024-01-01' };
+  assert.equal(nextDue(feb29, '2024-03-01'), '2025-02-28');
+  assert.equal(nextDue(feb29, '2027-12-31'), '2028-02-29');
+  const mon = { every: 'week', day: 1, start: '2026-12-01' }; // 2026-12-07 — понеділок
+  assert.equal(nextDue(mon, '2026-12-06'), '2026-12-07');
+  assert.equal(nextDue(mon, '2026-12-07'), '2026-12-14');
+});
+
+test('регулярні платежі: dueRecurring і recurringMatch (±5 %, ±3 дні, mono, прострочка — одна картка)', async () => {
+  const { dueRecurring, recurringMatch } = await import('../js/calc.js');
+  const net = { id: 'r1', type: 'expense', categoryId: 'phone', amount: 25000, every: 'month', day: 12, start: '2026-09-01', active: true, lastDate: '2026-10-12' };
+  // прострочено на 2 періоди (11 і 12) → одна картка з найсвіжішою датою
+  let d = dueRecurring([net], [], '2026-12-15');
+  assert.equal(d.length, 1);
+  assert.deepEqual([d[0].date, d[0].status], ['2026-12-12', 'overdue']);
+  assert.equal(dueRecurring([net], [], '2026-12-12')[0].status, 'due');
+  assert.equal(dueRecurring([net], [], '2026-11-11').length, 0); // ще не настав
+  assert.equal(dueRecurring([{ ...net, active: false }], [], '2026-12-15').length, 0);
+  assert.equal(dueRecurring([{ ...net, lastDate: '2026-12-12' }], [], '2026-12-15').length, 0);
+  // відповідник з monobank: сума +4 %, дата +2 дні → картки немає
+  const mono = { id: 'm', type: 'expense', categoryId: 'phone', amount: 26000, date: '2026-12-14', bankId: 'mono:x' };
+  assert.equal(dueRecurring([net], [mono], '2026-12-15').length, 0);
+  assert.equal(dueRecurring([net], [mono], '2026-12-15', { withPaid: true })[0].txId, 'm');
+  // сума +6 % — не той платіж; інша категорія — теж ні; 4 дні — ні
+  assert.equal(recurringMatch(net, '2026-12-12', [{ ...mono, amount: 26500 }]), null);
+  assert.equal(recurringMatch(net, '2026-12-12', [{ ...mono, categoryId: 'x' }]), null);
+  assert.equal(recurringMatch(net, '2026-12-12', [{ ...mono, date: '2026-12-16' }]), null);
+  // mono має перевагу над ручною; записана з платежу — за recurringId навіть з іншою сумою
+  const manual = { id: 'h', type: 'expense', categoryId: 'phone', amount: 25000, date: '2026-12-12' };
+  assert.equal(recurringMatch(net, '2026-12-12', [manual, mono]), 'm');
+  assert.equal(recurringMatch(net, '2026-12-12', [manual, { id: 'own', recurringId: 'r1', amount: 99, date: '2026-12-11' }]), 'own');
+  // операція іншого платежу не закриває цей
+  assert.equal(recurringMatch(net, '2026-12-12', [{ ...manual, recurringId: 'r2' }]), null);
+  // сортування: прострочені першими, далі за сумою
+  const gym = { ...net, id: 'r3', amount: 90000, day: 15, lastDate: '2026-11-15' };
+  const tv = { ...net, id: 'r4', amount: 30000, day: 15, lastDate: '2026-11-15' };
+  assert.deepEqual(dueRecurring([tv, gym, net], [], '2026-12-15').map((x) => x.item.id), ['r1', 'r3', 'r4']);
+});
+
+test('регулярні платежі: recurringTotals і guessRecurring', async () => {
+  const { recurringTotals, guessRecurring } = await import('../js/calc.js');
+  const items = [
+    { type: 'expense', amount: 25000, currency: 'UAH', every: 'month', active: true },
+    { type: 'expense', amount: 1000, currency: 'USD', every: 'month', active: true }, // 10 $ × 40
+    { type: 'expense', amount: 120000, currency: 'UAH', every: 'year', active: true },
+    { type: 'expense', amount: 12000, currency: 'UAH', every: 'week', active: true },
+    { type: 'expense', amount: 99999, currency: 'UAH', every: 'month', active: false },
+    { type: 'income', amount: 5000000, currency: 'UAH', every: 'month', active: true },
+  ];
+  const t = recurringTotals(items, { USD: 40 }, 'UAH');
+  assert.equal(t.month, 25000 + 40000 + 10000 + 52000);
+  assert.equal(t.year, t.month * 12);
+  const tx = (date, amount, note = 'Kyivstar', categoryId = 'phone') => ({ id: date + note, type: 'expense', date, amount, note, categoryId, accountId: 'a' });
+  const txs = [tx('2026-09-12', 25000), tx('2026-10-13', 25000), tx('2026-11-11', 25500), tx('2026-12-12', 25000),
+    tx('2026-10-05', 5000, 'Кава'), tx('2026-11-20', 5000, 'Кава'), tx('2026-12-01', 5000, 'Кава')];
+  const g = guessRecurring(txs, '2026-12-15');
+  assert.equal(g.length, 1);
+  assert.deepEqual([g[0].name, g[0].amount, g[0].day, g[0].months], ['Kyivstar', 25000, 12, 4]);
+  assert.equal(guessRecurring(txs, '2026-12-15', [{ categoryId: 'phone', amount: 25000 }]).length, 0); // уже є такий платіж
+  assert.equal(guessRecurring(txs.slice(1, 3), '2026-12-15').length, 0); // лише 2 місяці
+});

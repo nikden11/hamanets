@@ -283,3 +283,105 @@ export function restBudget(progress) {
   // noRoom: бюджети категорій уже забрали весь загальний (або більше) — це не перевищення, а «місця не лишилось»
   return { id: g.id, rest: true, categoryId: null, amount, spent, left: amount - spent, noRoom: amount <= 0, ratio: amount > 0 ? spent / amount : 0 };
 }
+
+// ---------- Регулярні платежі (P2-4, 2026-12-08) ----------
+// item: { id, type, categoryId, amount, currency, every: 'month'|'year'|'week', day, month?, start, active, lastDate }
+// day: 1–31 для month/year (29–31 у коротшому місяці → останній день), 1–7 для week (1 = понеділок).
+const p2 = (n) => String(n).padStart(2, '0');
+const dim = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate(); // m: 1–12
+export const isoAdd = (s, n) => { const [y, m, d] = s.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10); };
+const dayDiff = (a, b) => Math.round((Date.parse(a) - Date.parse(b)) / 864e5);
+
+// Наступна дата платежу строго після `after` (і не раніше start).
+export function nextDue(item, after) {
+  const startPrev = item.start ? isoAdd(item.start, -1) : null;
+  const from = startPrev && startPrev > after ? startPrev : after;
+  let [y, m] = from.split('-').map(Number);
+  if (item.every === 'week') {
+    const [yy, mm, dd] = from.split('-').map(Number);
+    const wd = new Date(Date.UTC(yy, mm - 1, dd)).getUTCDay() || 7; // 1 = пн … 7 = нд
+    const want = Math.min(7, Math.max(1, item.day || 1));
+    return isoAdd(from, ((want - wd + 7) % 7) || 7);
+  }
+  for (let i = 0; i < 30; i++) {
+    const mm = item.every === 'year' ? item.month || 1 : m;
+    const d = `${y}-${p2(mm)}-${p2(Math.min(item.day || 1, dim(y, mm)))}`;
+    if (d > from) return d;
+    if (item.every === 'year') y++;
+    else if (++m > 12) { m = 1; y++; }
+  }
+  return null;
+}
+
+// Операція, що «закриває» платіж на дату date: спершу записана з цього платежу (recurringId, ±3 дні — сума неважлива,
+// бо її могли змінити), потім з monobank (bankId), потім ручні — та сама категорія й тип, сума ±5 %, дата ±3 дні.
+// conv(t, item) — сума операції у валюті платежу (за замовчуванням t.amount). Повертає id або null.
+export function recurringMatch(item, date, txs, conv = (t) => t.amount) {
+  const near = (t) => Math.abs(dayDiff(t.date, date)) <= 3;
+  const own = txs.find((t) => t.recurringId === item.id && near(t));
+  if (own) return own.id;
+  const ok = (t) => !t.recurringId && t.type === item.type && t.categoryId === item.categoryId && near(t)
+    && Math.abs(conv(t, item) - item.amount) <= item.amount * 0.05;
+  return (txs.find((t) => ok(t) && t.bankId) ?? txs.find((t) => ok(t) && !t.bankId))?.id ?? null;
+}
+
+// Що чекає на дотик на Огляді: [{ item, date, status: 'due'|'overdue' }] — по одній (найсвіжішій) даті на платіж,
+// що ≤ today, ще не закрита (date > lastDate) і без операції-відповідника. Спершу прострочені, потім за сумою.
+// withPaid: true — додає й закриті операцією { status: 'paid', txId } (щоб тихо оновити lastDate).
+export function dueRecurring(items, txs, today, { conv, withPaid = false } = {}) {
+  const res = [];
+  for (const item of items) {
+    if (!item.active || !(item.amount > 0)) continue;
+    let d = nextDue(item, item.lastDate ?? '0000-01-01');
+    if (!d || d > today) continue;
+    for (let n = nextDue(item, d); n && n <= today; n = nextDue(item, d)) d = n;
+    const txId = recurringMatch(item, d, txs, conv);
+    if (txId) { if (withPaid) res.push({ item, date: d, status: 'paid', txId }); continue; }
+    res.push({ item, date: d, status: d < today ? 'overdue' : 'due' });
+  }
+  const rank = (x) => (x.status === 'overdue' ? 0 : x.status === 'due' ? 1 : 2);
+  return res.sort((a, b) => rank(a) - rank(b) || b.item.amount - a.item.amount);
+}
+
+// Скільки йде на регулярні витрати: { month, year } у базовій валюті (тиждень ×52/12, рік ÷12), лише активні витрати.
+export function recurringTotals(items, rates, base) {
+  let month = 0;
+  for (const it of items) {
+    if (!it.active || it.type !== 'expense') continue;
+    const v = convert(it.amount, it.currency ?? base, base, base, rates);
+    month += it.every === 'year' ? v / 12 : it.every === 'week' ? (v * 52) / 12 : v;
+  }
+  return { month: Math.round(month), year: Math.round(month * 12) };
+}
+
+// Підказка «Схоже на регулярний» (як у Copilot): однаковий коментар + категорія, одна операція на місяць
+// ≥ 3 місяці поспіль (останній — поточний або минулий), сума ±5 %, день ±3. Нічого не створює саме.
+export function guessRecurring(txs, today, items = []) {
+  const groups = new Map();
+  for (const t of txs) {
+    if (t.type !== 'expense' || t.recurringId || !t.categoryId) continue;
+    const n = normNote(t.note);
+    if (n.length < 2) continue;
+    const k = `${t.categoryId}|${n}`;
+    (groups.get(k) ?? groups.set(k, []).get(k)).push(t);
+  }
+  const ym = (s) => { const [y, m] = s.split('-').map(Number); return y * 12 + m - 1; };
+  const now = ym(today);
+  const out = [];
+  for (const list of groups.values()) {
+    const byM = new Map();
+    for (const t of list) { const k = ym(t.date); byM.set(k, byM.has(k) ? null : t); } // двічі на місяць — не щомісячний
+    let end = byM.get(now) ? now : byM.get(now - 1) ? now - 1 : null;
+    if (end === null) continue;
+    const run = [];
+    for (let k = end; byM.get(k); k--) run.push(byM.get(k));
+    if (run.length < 3) continue;
+    const last = run[0];
+    const days = run.map((t) => +t.date.slice(8, 10));
+    if (run.some((t) => Math.abs(t.amount - last.amount) > last.amount * 0.05)) continue;
+    if (Math.max(...days) - Math.min(...days) > 6 || days.some((d) => Math.abs(d - days[0]) > 3)) continue;
+    if (items.some((it) => it.categoryId === last.categoryId && Math.abs(it.amount - last.amount) <= last.amount * 0.05)) continue;
+    out.push({ name: last.note.trim(), categoryId: last.categoryId, type: 'expense', amount: last.amount, accountId: last.accountId, day: days[0], every: 'month', months: run.length });
+  }
+  return out.sort((a, b) => b.amount - a.amount);
+}

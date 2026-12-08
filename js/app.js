@@ -1,11 +1,11 @@
 // Гаманець — особистий облік витрат. Інтерфейс.
 import { state, load, put, remove, removeMany, putMany, commit, saveSettings, saveMono, replaceAll, resetToDefaults, snapshot, sortAll } from './db.js';
 import * as U from './util.js';
-import { summarize, accountBalances, budgetProgress, monthlyTotals, convert, categoryOrder, ringLayout, ringOrder, monthPace, dailyCumulative, dailyAllowance, suggestCategory, budgetCrossing, restBudget } from './calc.js';
+import { summarize, accountBalances, budgetProgress, monthlyTotals, convert, categoryOrder, ringLayout, ringOrder, monthPace, dailyCumulative, dailyAllowance, suggestCategory, budgetCrossing, restBudget, normNote, nextDue, dueRecurring, recurringTotals, guessRecurring } from './calc.js';
 import { parseMonefy, buildImport } from './monefy.js';
 import { MONO_API, MONO_GAP_MS, MONO_CUR, monoRanges, monoToTx, monoMatch } from './mono.js';
 
-export const APP_VERSION = '1.7.2';
+export const APP_VERSION = '1.8.0';
 
 const { esc } = U;
 // Усі суми на екранах ідуть сюди: при «Сховати суми» — маска «••• ₴»; { reveal: true } — лише сума, яку набираєш у редакторі, і «Зберегти».
@@ -53,6 +53,8 @@ const ICONS = {
   barsF: '<rect x="4" y="12" width="3.2" height="8.5" rx="1" fill="currentColor"/><rect x="8.4" y="4" width="3.2" height="16.5" rx="1" fill="currentColor"/><rect x="12.9" y="9" width="3.2" height="11.5" rx="1" fill="currentColor"/><rect x="17.4" y="14" width="3.2" height="6.5" rx="1" fill="currentColor"/>',
   targetF: '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5" fill="currentColor"/>',
   cardF: '<rect x="1.5" y="4.5" width="21" height="15" rx="2.5" fill="currentColor"/><path d="M1.5 10h21" style="stroke:var(--card)"/>',
+  repeat: '<path d="M20 12a8 8 0 0 1-13.7 5.6"/><path d="M4 12a8 8 0 0 1 13.7-5.6"/><polyline points="18 2.5 18 6.5 14 6.5"/><polyline points="6 21.5 6 17.5 10 17.5"/>',
+  dots: '<circle cx="5.5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="18.5" cy="12" r="1"/>',
   refresh: '<polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>',
 };
 const ic = (n, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n]}</svg>`;
@@ -172,6 +174,7 @@ function render() {
   moveRing(before);
   // Огляд — статичний екран без прокручування; якщо не влазить (малий iPhone), кільце трохи зменшується.
   document.documentElement.classList.toggle('static', ui.tab === 'home');
+  document.documentElement.classList.toggle('has-due', ui.tab === 'home' && !!$('.due-card'));
   document.documentElement.classList.toggle('ops-tab', ui.tab === 'ops');
   if (ui.tab !== 'ops') setTabCollapsed(false);
   if (ui.tab === 'home') { scrollTo(0, 0); fitHome(); }
@@ -223,7 +226,7 @@ function fitHome() {
   const want = Math.max(RING_MIN_H, Math.min(900, Math.round(ringH + free)));
   if (Math.abs(want - ringH) > 2 || ringWidth() !== ringW) { ringH = want; fitting = true; render(); fitting = false; return fitHome(); }
   if (free >= 0) return;
-  ringK = Math.max(0.85, (ringH + free) / ringH);
+  ringK = Math.max($('.due-card') ? 0.8 : 0.85, (ringH + free) / ringH); // з карткою «До сплати» — трохи дрібніше
   applyRingK(ring);
 }
 // Перерахунок і тоді, коли висоти змінились без resize: довантажився шрифт (цифри — окремий файл),
@@ -379,6 +382,7 @@ function viewHome() {
     </div>
     ${cells.join('')}
   </section>
+  ${dueCard()}
   <button class="balance-bar" data-a="openSummary">${balanceInner(s)}</button>
   <div class="big-actions">
     <button class="big minus" data-a="addTx" data-type="expense">${ic('minus')} Витрата</button>
@@ -688,7 +692,7 @@ function txRow(t, showAcc) {
   const sub = [t.note, showAcc ? a?.name : null].filter(Boolean).map(esc).join(' · ');
   return `<button class="row" data-a="editTx" data-id="${t.id}" style="--c:${catColor(c)}">
     <span class="ico">${catIco(c)}</span>
-    <span class="mid"><div class="t1">${esc(c.name)}${t.bankId?.startsWith('mono:') ? ' <span class="bank-tag" title="З monobank">mono</span>' : ''}</div>${sub ? `<div class="t2">${sub}</div>` : ''}</span>
+    <span class="mid"><div class="t1">${esc(c.name)}${t.bankId?.startsWith('mono:') ? ' <span class="bank-tag" title="З monobank">mono</span>' : ''}${t.recurringId ? ` <span class="bank-tag rec-tag" title="Регулярний платіж" aria-label="Регулярний платіж">${ic('repeat')}</span>` : ''}</div>${sub ? `<div class="t2">${sub}</div>` : ''}</span>
     <span class="amt num ${t.type === 'expense' ? 'exp' : 'inc'}">${state.settings.hideAmounts ? '' : t.type === 'expense' ? '−' : '+'}${fmtMoney(t.amount, a?.currency ?? base())}</span></button>`;
 }
 
@@ -829,7 +833,7 @@ function toast(msg, action) {
 // ---------- Редактор операції ----------
 let ed = null;
 
-function openEditor({ type = 'expense', categoryId = null, tx = null } = {}) {
+function openEditor({ type = 'expense', categoryId = null, tx = null, preset = null } = {}) {
   if (!accounts().length) { toast('Спочатку створіть рахунок'); return; }
   const defAcc = ui.accountId ?? state.settings.lastAccountId;
   ed = tx ? {
@@ -839,6 +843,7 @@ function openEditor({ type = 'expense', categoryId = null, tx = null } = {}) {
     id: null, type, expr: '', categoryId, accountId: acc(defAcc) && !acc(defAcc).archived ? defAcc : accounts()[0].id,
     date: ui.period.kind === 'day' && ui.period.anchor !== U.today() ? ui.period.anchor : U.today(), note: '', step: 'amount',
   };
+  if (preset && !tx) Object.assign(ed, preset); // «Змінити суму» з картки «До сплати»: expr, note, date, accountId, rec
   openSheet({ render: renderEditor, full: true, cls: 'ed-sheet', onClose: () => { ed = null; } });
 }
 
@@ -881,6 +886,7 @@ function renderEditor() {
         <label class="chip">${ic('cal')} ${rel ?? U.fmtDate(ed.date)}<input type="date" value="${ed.date}" data-in="edDate" max="2100-12-31"></label>
         <label class="chip note-chip">${ic('note')}<input type="text" placeholder="Коментар" aria-label="Коментар" value="${esc(ed.note)}" data-in="edNote" enterkeyhint="done" maxlength="200" size="${Math.max(8, Math.min(18, ed.note.length + 1))}"></label>
         ${multi() ? `<button class="chip" data-a="edPickAcc">${a.icon} ${esc(a.name)}</button>` : ''}
+        ${ed.id && !ed.orig?.recurringId ? `<button class="chip" data-a="recFromTx">${ic('repeat')} Зробити регулярною</button>` : ''}
         ${ed.id ? `<button class="chip" data-a="edDelete">${ic('trash')} Видалити</button>` : ''}
       </div>
     </div>
@@ -943,6 +949,8 @@ function updateEdAmount() {
 function edKey(k) {
   if (!ed) return;
   const ops = '+−×÷';
+  // «Змінити суму»: перша цифра замінює підставлену суму, оператор — продовжує вираз
+  if (ed.fresh) { ed.fresh = false; if (k !== 'back' && !ops.includes(k)) ed.expr = ''; }
   let e = ed.expr;
   if (k === 'back') e = e.slice(0, -1);
   else if (ops.includes(k)) {
@@ -1019,8 +1027,11 @@ async function saveEditor() {
     categoryId: ed.categoryId, date: ed.date, note: ed.note.trim(), createdAt: ed.orig?.createdAt ?? Date.now(),
   };
   delete t.toAccountId; delete t.toAmount;
+  const rec = ed.rec && recById(ed.rec.id);
+  if (rec) t.recurringId = rec.id;
   const warn = t.type === 'expense' ? budgetWarn(t, ed.orig) : null; // P1: «до» — без старої версії, «після» — з новою
   await put('txs', t);
+  if (rec && (!rec.lastDate || ed.rec.date > rec.lastDate)) await put('recurring', { ...rec, lastDate: ed.rec.date });
   if (!ed.id) { state.settings.lastAccountId = ed.accountId; saveSettings(); }
   const c = cat(t.categoryId);
   const isNew = !ed.id;
@@ -1329,6 +1340,7 @@ function settingsSheet() {
       <div class="card">
         <label class="row tap"><span class="ico ui">${ic('wallet')}</span><span class="mid"><div class="t1">Кілька рахунків</div><div class="t2">Готівка, картки, валюти, перекази</div></span><input type="checkbox" class="switch" data-in="multiAcc" ${multi() ? 'checked' : ''}></label>
         <label class="row tap"><span class="ico ui">${ic('eyeOff')}</span><span class="mid"><div class="t1">Сховати суми</div><div class="t2">Суми показуються як •••. Графіки й відсотки лишаються</div></span><input type="checkbox" class="switch" data-in="hideAmounts" ${state.settings.hideAmounts ? 'checked' : ''}></label>
+        <button class="row" data-a="openRecurring"><span class="ico ui">${ic('repeat')}</span><span class="mid"><div class="t1">Регулярні платежі</div><div class="t2">${recSummary()}</div></span>${ic('chevR')}</button>
         <button class="row" data-a="openCategories"><span class="ico ui">${ic('grid')}</span><span class="mid"><div class="t1">Категорії</div><div class="t2">${catsOf('expense').length} витрат · ${catsOf('income').length} доходів</div></span>${ic('chevR')}</button>
         <button class="row" data-a="openImport"><span class="ico ui">${ic('import')}</span><span class="mid"><div class="t1">Імпорт з Monefy</div><div class="t2">CSV-файл з Monefy → Налаштування → Експорт</div></span>${ic('chevR')}</button>
       </div>
@@ -1732,6 +1744,256 @@ function monoCatSheet(i) {
     <div class="sheet-b"><div class="cat-grid">${catsOf(x.tx.type).map((c) => `<button class="cat-tile ${c.id === x.tx.categoryId ? 'sel' : ''}" style="--c:${catColor(c)}" data-a="monoCatSet" data-i="${i}" data-id="${c.id}"><span class="ico">${catIco(c)}</span><span>${esc(c.name)}</span></button>`).join('')}</div></div>` });
 }
 
+// ---------- Регулярні платежі (P2-4, v1.8.0) ----------
+// Нічого не записується саме: у день платежу на Огляді — картка «Записати N ₴». Якщо оплата вже є (monobank, вручну) — картки немає,
+// а lastDate тихо оновлюється (recSync). Операція з платежу має tx.recurringId.
+const recConv = (t, item) => convert(t.amount, acc(t.accountId)?.currency ?? base(), item.currency ?? base(), base(), rates());
+const recDue = () => dueRecurring(state.recurring, state.txs, U.today(), { conv: recConv });
+const recById = (id) => state.recurring.find((r) => r.id === id);
+const recCur = (r) => r.currency ?? base();
+const recMoney = (r) => fmtMoney(r.amount, recCur(r), r.amount % 100 ? { whole: false } : {}); // 9,99 $ — з центами
+const recName = (r) => { const n = r.name?.trim(); const c = cat(r.categoryId); return n || c?.name || 'Платіж'; };
+// «Зв'язок · Kyivstar»; у компактній картці категорію ховаємо (.cn), лишається назва
+const recTitle = (r, html = false) => { const n = r.name?.trim(), c = cat(r.categoryId); return c && n && normNote(n) !== normNote(c.name) ? (html ? `<span class="cn">${esc(c.name)} · </span>${esc(n)}` : `${c.name} · ${n}`) : html ? esc(recName(r)) : recName(r); };
+const recNote = (r) => r.note?.trim() || (r.name?.trim() && normNote(r.name) !== normNote(cat(r.categoryId)?.name) ? r.name.trim() : '');
+const WD_SHORT = ['пн', 'вт', 'ср', 'чт', 'пт', 'сб', 'нд'];
+const WD_FULL = ['понеділок', 'вівторок', 'середа', 'четвер', "п'ятниця", 'субота', 'неділя'];
+function recEvery(r) {
+  if (r.every === 'week') return `щотижня, ${WD_SHORT[(r.day || 1) - 1]}`;
+  if (r.every === 'year') return `щороку ${r.day} ${U.MONTHS_GEN[(r.month || 1) - 1]}`;
+  return `щомісяця ${r.day}-го`;
+}
+// Наступна дата, яку ще треба закрити (сьогоднішня теж, якщо не записана)
+const recNext = (r) => { const y = U.addDays(U.today(), -1); return nextDue(r, r.lastDate && r.lastDate > y ? r.lastDate : y); };
+const recWhen = (x) => (x.status === 'overdue' ? `Прострочено з ${U.fmtDate(x.date)}` : 'Сьогодні');
+const recSign = (type) => (state.settings.hideAmounts ? '' : type === 'expense' ? '−' : '+');
+
+// Огляд: одна картка (найважливіший платіж) + «ще N» → шторка зі списком
+function dueCard() {
+  const list = recDue();
+  if (!list.length) return '';
+  const x = list[0], r = x.item, c = cat(r.categoryId) ?? NO_CAT;
+  const m = recMoney(r);
+  return `<div class="due-card ${x.status}" style="--c:${catColor(c)}">
+    <button class="due-main" ${list.length > 1 ? 'data-a="recDueAll"' : `data-a="recMenu" data-id="${r.id}" data-date="${x.date}"`}>
+      <span class="ico">${catIco(c)}${list.length > 1 ? `<i class="due-plus">+${list.length - 1}</i>` : ''}</span>
+      <span class="mid"><span class="t1">${recTitle(r, true)}</span><span class="t2 ${x.status === 'overdue' ? 'warn' : ''}">${recWhen(x)}</span></span>
+    </button>
+    <b class="amt num">${m}</b>
+    <span class="due-btns">
+      <button class="due-pay" data-a="recPay" data-id="${r.id}" data-date="${x.date}" aria-label="Записати ${m}">${ic('check')}<span class="lbl">Записати </span><span class="num">${m}</span></button>
+      ${list.length > 1 ? `<button class="due-n" data-a="recDueAll" aria-label="Ще ${list.length - 1} до сплати">ще ${list.length - 1}</button>` : ''}
+      <button class="icon-btn glass due-more" data-a="recMenu" data-id="${r.id}" data-date="${x.date}" aria-label="Інші дії">${ic('dots')}</button>
+    </span>
+  </div>`;
+}
+
+function recDueSheet() {
+  openSheet({
+    render: () => {
+      const list = recDue();
+      if (!list.length) { setTimeout(() => sheets.length && closeSheet(), 0); return sheetHead('До сплати'); }
+      return `${sheetHead('До сплати')}<div class="sheet-b"><div class="card">${list.map((x) => {
+        const r = x.item, c = cat(r.categoryId) ?? NO_CAT, m = recMoney(r);
+        return `<div class="row due-row" style="--c:${catColor(c)}"><span class="ico">${catIco(c)}</span>
+          <span class="mid"><div class="t1">${esc(recTitle(r))}</div><div class="t2 ${x.status === 'overdue' ? 'warn' : ''}">${recWhen(x)}</div></span>
+          <button class="due-pay" data-a="recPay" data-id="${r.id}" data-date="${x.date}"><span class="num">${m}</span></button>
+          <button class="icon-btn due-more" data-a="recMenu" data-id="${r.id}" data-date="${x.date}" aria-label="Інші дії">${ic('dots')}</button></div>`;
+      }).join('')}</div><p class="hint" style="padding:0 20px 16px">Дотик до суми — записати операцію на дату платежу.</p></div>`;
+    },
+  });
+}
+
+function recMenu(id, date) {
+  const r = recById(id);
+  if (!r) return;
+  const next = nextDue(r, date);
+  openSheet({
+    render: () => `${sheetHead(esc(recName(r)))}<div class="sheet-b"><div class="card">
+      <button class="row" data-a="recChange" data-id="${id}" data-date="${date}"><span class="ico ui">${ic('note')}</span><span class="mid"><div class="t1">Змінити суму</div><div class="t2">Записати з іншою сумою, датою чи коментарем</div></span>${ic('chevR')}</button>
+      <button class="row" data-a="recSkip" data-id="${id}" data-date="${date}"><span class="ico ui">${ic('arrowR')}</span><span class="mid"><div class="t1">Пропустити цього разу</div><div class="t2">${next ? `Наступний — ${U.fmtDate(next)}` : 'Нічого не записувати'}</div></span></button>
+      <button class="row" data-a="recEdit" data-id="${id}"><span class="ico ui">${ic('sliders')}</span><span class="mid"><div class="t1">Редагувати платіж</div><div class="t2">${esc(recEvery(r))} · ${recMoney(r)}</div></span>${ic('chevR')}</button>
+    </div></div>`,
+  });
+}
+
+function recAccount(r) {
+  const a = acc(r.accountId);
+  return a && !a.archived ? a : acc(defaultAccId());
+}
+
+async function recRecord(t, r, date) {
+  const warn = t.type === 'expense' ? budgetWarn(t) : null;
+  const prev = r.lastDate;
+  const nr = { ...r, lastDate: !r.lastDate || date > r.lastDate ? date : r.lastDate };
+  await commit({ txs: [t], recurring: [nr] });
+  state.txs.push(t);
+  state.recurring = state.recurring.map((x) => (x.id === r.id ? nr : x));
+  sortAll();
+  while (sheets.length) closeSheet();
+  render();
+  const c = cat(t.categoryId) ?? NO_CAT;
+  toast(warn ? ['Записано. ', ...warn] : `Записано: ${c.name} ${recSign(t.type)}${edMoney(t.amount, acc(t.accountId)?.currency ?? base(), false)}`, {
+    label: 'Скасувати',
+    fn: async () => { await remove('txs', t.id); await put('recurring', { ...nr, lastDate: prev }); render(); },
+  });
+  persistStorage();
+}
+
+async function recPay(id, date) {
+  const r = recById(id);
+  if (!r) return;
+  const a = recAccount(r);
+  if (!a) return toast('Спочатку створіть рахунок');
+  const t = {
+    id: U.uid(), type: r.type, amount: convert(r.amount, recCur(r), a.currency, base(), rates()), accountId: a.id,
+    categoryId: r.categoryId, date, note: recNote(r), recurringId: r.id, createdAt: Date.now(),
+  };
+  return recRecord(t, r, date);
+}
+
+// «Змінити суму» — звичайна шторка «Нова витрата» з підставленими полями; після збереження операція отримує recurringId
+function recChange(id, date) {
+  const r = recById(id);
+  const a = r && recAccount(r);
+  if (!a) return;
+  while (sheets.length) closeSheet();
+  const amount = convert(r.amount, recCur(r), a.currency, base(), rates());
+  openEditor({
+    type: r.type, categoryId: cat(r.categoryId) ? r.categoryId : null,
+    preset: { expr: String(U.fromMinor(amount)).replace('.', ','), note: recNote(r), date, accountId: a.id, rec: { id, date }, fresh: true },
+  });
+}
+
+async function recSkip(id, date) {
+  const r = recById(id);
+  if (!r) return;
+  const prev = r.lastDate;
+  await put('recurring', { ...r, lastDate: date });
+  while (sheets.length) closeSheet();
+  render();
+  toast(`Пропущено: ${recName(r)}`, { label: 'Скасувати', fn: async () => { await put('recurring', { ...recById(id), lastDate: prev }); render(); } });
+}
+
+// Оплата вже є (monobank, вручну) — тихо закриваємо дату, щоб наступного разу не перевіряти її знову
+async function recSync() {
+  const paid = dueRecurring(state.recurring, state.txs, U.today(), { conv: recConv, withPaid: true }).filter((x) => x.status === 'paid');
+  if (!paid.length) return;
+  const upd = paid.map((x) => ({ ...x.item, lastDate: x.date }));
+  await commit({ recurring: upd });
+  const m = new Map(upd.map((r) => [r.id, r]));
+  state.recurring = state.recurring.map((r) => m.get(r.id) ?? r);
+}
+
+// Налаштування → «Регулярні платежі»
+const recSummary = () => {
+  const act = state.recurring.filter((r) => r.active);
+  if (!act.length) return 'Підписки, зв\'язок, комуналка — нагадування в день оплати';
+  const t = recurringTotals(state.recurring, rates(), base());
+  return `${act.length} ${plural(act.length, 'активний', 'активні', 'активних')}${t.month ? ` · ${fmtMoney(t.month, base())}/міс` : ''}`;
+};
+let recGuessList = [];
+function recListSheet() {
+  openSheet({
+    full: true,
+    render: () => {
+      const t = recurringTotals(state.recurring, rates(), base());
+      recGuessList = guessRecurring(state.txs, U.today(), state.recurring).slice(0, 6);
+      const row = (r) => {
+        const c = cat(r.categoryId) ?? NO_CAT, next = r.active ? recNext(r) : null;
+        return `<button class="row ${r.active ? '' : 'off'}" data-a="recEdit" data-id="${r.id}" style="--c:${catColor(c)}"><span class="ico">${catIco(c)}</span>
+          <span class="mid"><div class="t1">${esc(recName(r))}</div><div class="t2">${r.active ? `${esc(recEvery(r))}${next ? ` · ${next === U.today() ? 'сьогодні' : U.fmtDate(next)}` : ''}` : 'Вимкнено'}</div></span>
+          <span class="amt num ${r.type === 'income' ? 'inc' : ''}">${recMoney(r)}</span></button>`;
+      };
+      return `${sheetHead('Регулярні платежі', `<button class="icon-btn" data-a="recNew" aria-label="Додати платіж">${ic('plus')}</button>`)}<div class="sheet-b">
+        ${state.recurring.length ? `<div class="card rec-total"><div><small>На місяць</small><b class="num">${fmtMoney(t.month, base())}</b></div><div><small>На рік</small><b class="num">${fmtMoney(t.year, base())}</b></div></div>
+        <div class="card">${state.recurring.map(row).join('')}</div>`
+    : `<div class="empty"><div class="e-ico">${ic('repeat')}</div>Інтернет, телефон, комуналка, підписки. Додайте раз — і в день оплати на Огляді з'явиться «Записати».</div>`}
+        <div style="padding:4px 16px"><button class="btn ghost block" data-a="recNew">${ic('plus')} Додати платіж</button></div>
+        ${recGuessList.length ? `<div class="section-t">Схоже на регулярні</div>
+        <div class="chips">${recGuessList.map((g, i) => `<button class="chip rec-guess" data-a="recGuess" data-i="${i}">${ic('plus')} ${esc(g.name)} <span class="num">${fmtMoney(g.amount, acc(g.accountId)?.currency ?? base())}</span></button>`).join('')}</div>
+        <p class="hint" style="padding:0 20px">Щомісяця приблизно того ж дня й на ту саму суму. Дотик — відкрити з заповненими полями.</p>` : ''}
+        <p class="hint" style="padding:12px 20px 20px">Нічого не записується саме. Якщо оплата вже прийшла з monobank або внесена вручну (сума ±5 %, дата ±3 дні) — картки на Огляді не буде.</p>
+      </div>`;
+    },
+  });
+}
+
+// Редактор платежу
+let recEd = null;
+function openRecEditor({ id, preset } = {}) {
+  const r = id ? recById(id) : null;
+  const today = U.today();
+  const a = acc(preset?.accountId) ?? acc(defaultAccId());
+  recEd = r ? { ...r } : {
+    id: null, name: '', type: 'expense', categoryId: null, accountId: a?.id, currency: a?.currency ?? base(), every: 'month',
+    day: +today.slice(8, 10), month: +today.slice(5, 7), start: today, active: true, note: '', ...preset,
+  };
+  recEd.amountStr = recEd.amount ? String(U.fromMinor(recEd.amount)).replace('.', ',') : '';
+  if (recEd.every === 'week' && recEd.day > 7) recEd.day = 1;
+  openSheet({ full: true, render: renderRecEditor, onClose: () => { recEd = null; } });
+}
+
+function recPreview() {
+  const v = U.calcExpr(String(recEd.amountStr || ''));
+  const probe = { ...recEd, amount: v > 0 ? U.toMinor(v) : 1, month: recEd.every === 'year' ? recEd.month : undefined };
+  return recNext(probe);
+}
+
+function renderRecEditor() {
+  const e = recEd, c = cat(e.categoryId);
+  const seg = (act, cur, opts) => `<div class="seg rec-seg">${opts.map(([v, l]) => `<button class="${cur === v ? 'on' : ''}" data-a="${act}" data-v="${v}">${l}</button>`).join('')}</div>`;
+  const opt = (v, l, sel) => `<option value="${v}" ${sel ? 'selected' : ''}>${l}</option>`;
+  const days = Array.from({ length: 31 }, (_, i) => opt(i + 1, i + 1, e.day === i + 1)).join('');
+  const next = recPreview();
+  const curs = [...new Set([...U.CURRENCIES, e.currency])];
+  return `${sheetHead(e.id ? 'Регулярний платіж' : 'Новий платіж')}<div class="sheet-b"><div class="form rec-form">
+    ${seg('recType', e.type, [['expense', 'Витрата'], ['income', 'Дохід']])}
+    <div class="field"><label>Назва</label><input data-in="recName" value="${esc(e.name ?? '')}" maxlength="60" placeholder="Напр. Kyivstar, Netflix, оренда" enterkeyhint="done"></div>
+    <div class="field"><label>Категорія</label>${c ? `<button class="rec-cat" data-a="recPickCat" style="--c:${catColor(c)}"><span class="dot">${catIco(c)}</span><span class="n">${esc(c.name)}</span>${ic('chevD')}</button>`
+    : `<button class="rec-cat none" data-a="recPickCat"><span class="n">Обрати категорію</span>${ic('chevD')}</button>`}</div>
+    <div class="field"><label>Сума</label><div class="rec-two"><input inputmode="decimal" data-in="recAmount" value="${esc(e.amountStr)}" placeholder="0" enterkeyhint="done">
+      <select data-in="recCur" aria-label="Валюта">${curs.map((k) => opt(k, k, k === e.currency)).join('')}</select></div></div>
+    ${multi() ? `<div class="field"><label>Рахунок</label><select data-in="recAcc">${accounts().map((a) => opt(a.id, `${a.icon} ${esc(a.name)}`, a.id === e.accountId)).join('')}</select></div>` : ''}
+    <div class="field"><label>Як часто</label>${seg('recEvery', e.every, [['month', 'Щомісяця'], ['year', 'Щороку'], ['week', 'Щотижня']])}</div>
+    <div class="field"><label>${e.every === 'week' ? 'День тижня' : 'Число'}</label>${e.every === 'week'
+    ? `<select data-in="recDay">${WD_FULL.map((w, i) => opt(i + 1, w, e.day === i + 1)).join('')}</select>`
+    : e.every === 'year' ? `<div class="two"><select data-in="recDay" aria-label="Число">${days}</select><select data-in="recMonth" aria-label="Місяць">${U.MONTHS_GEN.map((m, i) => opt(i + 1, m, e.month === i + 1)).join('')}</select></div>`
+      : `<select data-in="recDay">${days}</select>`}
+      ${e.every !== 'week' && e.day > 28 ? '<p class="hint">У коротших місяцях — останній день місяця.</p>' : ''}</div>
+    <div class="field"><label>Починаючи з</label><input type="date" data-in="recStart" value="${e.start ?? ''}" max="2100-12-31"></div>
+    <div class="field"><label>Коментар до операції</label><input data-in="recNote" value="${esc(e.note ?? '')}" maxlength="200" placeholder="Необов'язково" enterkeyhint="done"></div>
+    <div class="card rec-on"><label class="row tap"><span class="mid"><div class="t1">Активний</div><div class="t2">${e.active && next ? `Наступний платіж — ${next === U.today() ? 'сьогодні' : U.fmtDate(next)}` : 'Нагадувань не буде'}</div></span><input type="checkbox" class="switch" data-in="recActive" ${e.active ? 'checked' : ''}></label></div>
+    <button class="btn block" data-a="recSave">${ic('check')} Зберегти</button>
+    ${e.id ? `<button class="btn block danger" data-a="recDelete">${ic('trash')} Видалити платіж</button><p class="hint">Уже записані операції лишаться.</p>` : ''}
+  </div></div>`;
+}
+
+function recCatSheet() {
+  openSheet({ full: true, render: () => `${sheetHead(recEd.type === 'expense' ? 'Категорія витрати' : 'Категорія доходу')}
+    <div class="sheet-b"><div class="cat-grid">${catsOf(recEd.type).map((c) => `<button class="cat-tile ${c.id === recEd.categoryId ? 'sel' : ''}" style="--c:${catColor(c)}" data-a="recCatSet" data-id="${c.id}"><span class="ico">${catIco(c)}</span><span>${esc(c.name)}</span></button>`).join('')}</div></div>` });
+}
+
+async function recSave() {
+  const e = recEd;
+  const v = U.calcExpr(String(e.amountStr || ''));
+  if (!(v > 0)) return toast('Введіть суму');
+  if (!e.categoryId || cat(e.categoryId)?.type !== e.type) return toast('Оберіть категорію');
+  const r = {
+    id: e.id ?? U.uid(), name: String(e.name ?? '').trim().slice(0, 60), type: e.type, categoryId: e.categoryId, accountId: e.accountId,
+    amount: U.toMinor(v), currency: e.currency, every: e.every, day: e.day, start: e.start || U.today(), active: !!e.active,
+    note: String(e.note ?? '').trim(), createdAt: e.createdAt ?? Date.now(),
+  };
+  if (e.every === 'year') r.month = e.month;
+  if (e.lastDate) r.lastDate = e.lastDate;
+  if (r.currency !== base()) ensureRate(r.currency);
+  await put('recurring', r);
+  closeSheet();
+  refreshSheet();
+  render();
+  toast(e.id ? 'Платіж збережено' : `Додано: ${recName(r)} · ${recEvery(r)}`);
+}
+
 // ---------- Резервні копії ----------
 async function shareOrDownload(name, text, mime) {
   const file = new File([text], name, { type: mime });
@@ -1831,6 +2093,27 @@ const actions = {
   monoCatSet: (d) => { const x = mono.cands[+d.i]; x.tx.categoryId = d.id; x.needsCat = false; if (!x.transfer) x.on = true; closeSheet(); refreshSheet(); },
   monoLink: (d) => { const x = mono.cands[+d.i]; x.linked = !x.linked; if (x.linked) x.on = false; refreshSheet(); },
   monoAdd: () => monoAdd(),
+  openRecurring: () => recListSheet(),
+  recNew: () => openRecEditor(),
+  recEdit: (d) => openRecEditor({ id: d.id }),
+  recGuess: (d) => { const g = recGuessList[+d.i]; if (g) openRecEditor({ preset: { name: g.name, type: g.type, categoryId: g.categoryId, accountId: g.accountId, currency: acc(g.accountId)?.currency ?? base(), amount: g.amount, day: g.day } }); },
+  recPay: (d) => recPay(d.id, d.date),
+  recMenu: (d) => recMenu(d.id, d.date),
+  recDueAll: () => recDueSheet(),
+  recChange: (d) => recChange(d.id, d.date),
+  recSkip: (d) => recSkip(d.id, d.date),
+  recType: (d) => { if (recEd.type === d.v) return; recEd.type = d.v; if (cat(recEd.categoryId)?.type !== d.v) recEd.categoryId = null; refreshSheet(); },
+  recEvery: (d) => { recEd.every = d.v; if (d.v === 'week' && recEd.day > 7) recEd.day = 1; refreshSheet(); },
+  recPickCat: () => recCatSheet(),
+  recCatSet: (d) => { recEd.categoryId = d.id; closeSheet(); refreshSheet(); },
+  recSave: () => recSave(),
+  recDelete: async () => { if (!confirm(`Видалити платіж «${recName(recEd)}»? Записані операції лишаться.`)) return; await remove('recurring', recEd.id); closeSheet(); refreshSheet(); render(); toast('Платіж видалено'); },
+  recFromTx: () => {
+    const t = ed.orig, a = acc(t.accountId);
+    closeSheet();
+    openRecEditor({ preset: { name: t.note || '', type: t.type, categoryId: t.categoryId, accountId: t.accountId, currency: a?.currency ?? base(), amount: t.amount,
+      day: +t.date.slice(8, 10), month: +t.date.slice(5, 7), start: t.date, lastDate: t.date } });
+  },
   toggleHide: () => { state.settings.hideAmounts = !state.settings.hideAmounts; saveSettings(); render(); },
 
   addTx: (d) => openEditor({ type: d.type, categoryId: d.cat || null }),
@@ -1948,6 +2231,15 @@ const inputs = {
   monoMap: async (el) => { state.mono.cardMap = { ...(state.mono.cardMap ?? {}), [el.dataset.id]: el.value }; await saveMono(); },
   monoSince: (el) => { mono.since = el.value; },
   monoOn: (el) => { const x = mono.cands[+el.dataset.i]; x.on = el.checked; refreshSheet(); },
+  recName: (el) => { recEd.name = el.value; },
+  recAmount: (el) => { recEd.amountStr = el.value; },
+  recCur: (el) => { recEd.currency = el.value; },
+  recAcc: (el) => { recEd.accountId = el.value; },
+  recDay: (el) => { recEd.day = +el.value; refreshSheet(); },
+  recMonth: (el) => { recEd.month = +el.value; refreshSheet(); },
+  recStart: (el) => { recEd.start = el.value; refreshSheet(); },
+  recNote: (el) => { recEd.note = el.value; },
+  recActive: (el) => { recEd.active = el.checked; refreshSheet(); },
   hideAmounts: async (el) => { state.settings.hideAmounts = el.checked; await saveSettings(); refreshSheet(); render(); },
   multiAcc: async (el) => {
     state.settings.multiAccount = el.checked;
@@ -2010,7 +2302,7 @@ document.addEventListener('change', onInput);
 
 // Помітний відгук на натискання (зауваження Дениса Д2): клас .pressed тримається ще 150 мс після відпускання,
 // бо :active на швидкому тапі iPhone майже не видно, а вібрації в PWA на iOS немає.
-const PRESSABLE = '.keypad button, .ring-cat, .ring-center, .cat-tile, .big, .ok-btn, .btn, .chip, .tab, .row, .budget, .icon-btn, .period-label, .big-title-btn, .btn-mid, .balance-bar, .pill-btn, .s-bud, .ed-suggest, .seg-glass button, .seg button, .ed-types button, .ed-quick button, .ed-cat, .icon-grid button, .color-grid button';
+const PRESSABLE = '.keypad button, .ring-cat, .ring-center, .cat-tile, .big, .ok-btn, .btn, .chip, .tab, .row, .budget, .icon-btn, .period-label, .big-title-btn, .btn-mid, .balance-bar, .pill-btn, .s-bud, .ed-suggest, .seg-glass button, .seg button, .ed-types button, .ed-quick button, .ed-cat, .due-pay, .due-n, .rec-cat, .icon-grid button, .color-grid button';
 document.addEventListener('pointerdown', (e) => {
   const el = e.target.closest(PRESSABLE);
   if (!el || el.disabled) return;
@@ -2061,6 +2353,7 @@ document.addEventListener('visibilitychange', () => {
   if (!sheets.length) render();
 });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) checkUpdate(); });
+document.addEventListener('visibilitychange', async () => { if (document.hidden) return; await recSync().catch(() => { }); if (!sheets.length && ui.tab === 'home') render(); });
 
 // Автооновлення: на сайті лежить version.json; якщо версія новіша — перезавантажуємось
 // (лише коли не відкрито жодної шторки, і не частіше ніж раз на 5 хв, щоб не зациклитись).
@@ -2089,6 +2382,7 @@ async function checkUpdate() {
     $('#app').innerHTML = `<div class="empty">Не вдалося відкрити сховище даних.<br><small>${esc(err?.message ?? err)}</small></div>`;
     return;
   }
+  await recSync().catch(() => { });
   render();
   // Раз на день тихо оновлюємо курси НБУ, якщо є рахунки в іншій валюті
   const st = state.settings;

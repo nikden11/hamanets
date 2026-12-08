@@ -4,8 +4,9 @@
 import { uid, PALETTE, CAT_HEX, cleanCur, cleanColor, cleanIcon } from './util.js';
 
 const DB_NAME = 'hamanets';
-const VERSION = 1;
-const STORES = ['accounts', 'categories', 'txs', 'budgets', 'meta'];
+// VERSION 2 (v1.8.0): сховище recurring — регулярні платежі. Назад не відкочувати: стара версія коду не відкриє базу v2.
+const VERSION = 2;
+const STORES = ['accounts', 'categories', 'txs', 'budgets', 'meta', 'recurring'];
 
 let db;
 
@@ -16,7 +17,7 @@ function open() {
       const d = req.result;
       for (const s of STORES) if (!d.objectStoreNames.contains(s)) d.createObjectStore(s, { keyPath: 'id' });
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => { req.result.onversionchange = () => req.result.close(); resolve(req.result); }; // інша вкладка оновлює базу — не блокуємо
     req.onerror = () => reject(req.error);
   });
 }
@@ -30,7 +31,7 @@ function tx(stores, mode = 'readonly') {
 }
 
 export const state = {
-  accounts: [], categories: [], txs: [], budgets: [],
+  accounts: [], categories: [], txs: [], budgets: [], recurring: [],
   settings: null, importKeys: [],
 };
 
@@ -70,7 +71,7 @@ export async function load() {
   const { t, done } = tx(STORES);
   const all = await Promise.all(STORES.map((s) => reqP(t.objectStore(s).getAll())));
   await done;
-  const [accounts, categories, txs, budgets, meta] = all;
+  const [accounts, categories, txs, budgets, meta, recurring] = all;
   state.settings = { ...DEFAULT_SETTINGS, ...(meta.find((m) => m.id === 'settings') ?? {}) };
   state.importKeys = meta.find((m) => m.id === 'importKeys')?.keys ?? [];
   // monobank (експеримент #16): { id:'mono', token, cards, cardMap, lastSync } — окремий запис meta, НЕ входить у snapshot() (резервну копію)
@@ -80,16 +81,17 @@ export async function load() {
     await putMany('categories', cats);
     await putMany('accounts', accs);
     await saveSettings();
-    state.categories = cats; state.accounts = accs; state.txs = []; state.budgets = [];
+    state.categories = cats; state.accounts = accs; state.txs = []; state.budgets = []; state.recurring = recurring;
     return;
   }
-  Object.assign(state, { accounts, categories, txs, budgets });
+  Object.assign(state, { accounts, categories, txs, budgets, recurring });
   sortAll();
 }
 
 export function sortAll() {
   state.accounts.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
   state.categories.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  state.recurring.sort((a, b) => (b.active ? 1 : 0) - (a.active ? 1 : 0) || (a.createdAt ?? 0) - (b.createdAt ?? 0));
   state.txs.sort((a, b) => (b.date.localeCompare(a.date)) || ((b.createdAt ?? 0) - (a.createdAt ?? 0)));
 }
 
@@ -153,15 +155,23 @@ export function sanitizeData(data) {
     .map((t) => {
       const o = { ...t, id: str(t.id, 64), note: str(t.note) };
       if (typeof t.bankId === 'string' && t.bankId.length <= 64) o.bankId = t.bankId; else delete o.bankId; // зв'язок з операцією банку
+      if (typeof t.recurringId === 'string' && t.recurringId.length <= 64) o.recurringId = t.recurringId; else delete o.recurringId; // записано з регулярного платежу
       return o;
     });
   const budgets = (data.budgets ?? []).filter((b) => b?.id && isInt(b.amount));
+  // Регулярні платежі (v1.8.0); стара копія без recurring → порожній список
+  const recurring = (Array.isArray(data.recurring) ? data.recurring : []).filter((r) => r?.id && isInt(r.amount) && r.amount > 0 && ['expense', 'income'].includes(r.type)
+    && ['month', 'year', 'week'].includes(r.every)).map((r) => ({
+    ...r, id: str(r.id, 64), name: str(r.name, 60), note: str(r.note), currency: cleanCur(r.currency), active: r.active !== false,
+    day: Math.min(r.every === 'week' ? 7 : 31, Math.max(1, isInt(r.day) ? r.day : 1)), month: r.every === 'year' ? Math.min(12, Math.max(1, isInt(r.month) ? r.month : 1)) : undefined,
+    start: isDate(r.start) ? r.start : undefined, lastDate: isDate(r.lastDate) ? r.lastDate : undefined,
+  }));
   const importKeys = Array.isArray(data.importKeys) ? data.importKeys.filter((k) => typeof k === 'string') : [];
   const st = data.settings ?? {};
   const rates = {};
   for (const [k, v] of Object.entries(st.rates ?? {})) if (cleanCur(k, '') && Number(v) > 0) rates[cleanCur(k)] = Number(v);
   const settings = { ...st, baseCurrency: cleanCur(st.baseCurrency), rates, theme: ['auto', 'light', 'dark'].includes(st.theme) ? st.theme : 'auto' };
-  return { accounts, categories, txs, budgets, importKeys, settings };
+  return { accounts, categories, txs, budgets, recurring, importKeys, settings };
 }
 
 // Атомарний запис у кілька сховищ: { accounts:[...], txs:[...], meta:[...] }
@@ -178,13 +188,13 @@ export async function replaceAll(raw) {
   const data = sanitizeData(raw);
   const { t, done } = tx(STORES, 'readwrite');
   for (const s of STORES) t.objectStore(s).clear();
-  for (const s of ['accounts', 'categories', 'txs', 'budgets']) for (const it of data[s] ?? []) t.objectStore(s).put(it);
+  for (const s of ['accounts', 'categories', 'txs', 'budgets', 'recurring']) for (const it of data[s] ?? []) t.objectStore(s).put(it);
   const settings = { ...DEFAULT_SETTINGS, ...data.settings, id: 'settings' };
   t.objectStore('meta').put(settings);
   t.objectStore('meta').put({ id: 'importKeys', keys: data.importKeys });
   await done;
   Object.assign(state, {
-    accounts: data.accounts, categories: data.categories, txs: data.txs, budgets: data.budgets,
+    accounts: data.accounts, categories: data.categories, txs: data.txs, budgets: data.budgets, recurring: data.recurring,
     settings, importKeys: data.importKeys, mono: null, // токен у резервну копію не входить — після відновлення його треба ввести знову
   });
   sortAll();
@@ -198,7 +208,7 @@ export async function resetToDefaults() {
 export function snapshot() {
   return {
     app: 'Гаманець', version: 1, exportedAt: new Date().toISOString(),
-    accounts: state.accounts, categories: state.categories, txs: state.txs, budgets: state.budgets,
+    accounts: state.accounts, categories: state.categories, txs: state.txs, budgets: state.budgets, recurring: state.recurring,
     settings: state.settings, importKeys: state.importKeys,
   };
 }
